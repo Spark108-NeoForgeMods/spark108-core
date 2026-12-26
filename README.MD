@@ -4,7 +4,29 @@
 
 ## Установка и сборка
 
-Для сборки нужен JDK 21. Запустите `./gradlew build` или `.\gradlew.bat build` в Windows. Установите `build/libs/Spark108-Core-neoforge-1.21.1-1.3.0.jar` на клиент и сервер. Для сборки без загрузки WorldEdit из Modrinth укажите путь к его JAR через `-PworldEditJar=/path/to/worldedit-mod-7.3.8.jar`.
+Для сборки нужен JDK 21. Запустите `./gradlew build` или `.\gradlew.bat build` в Windows. Установите `build/libs/Spark108-Core-neoforge-1.21.1-1.4.0.jar` на клиент и сервер. Для сборки без загрузки WorldEdit из Modrinth укажите путь к его JAR через `-PworldEditJar=/path/to/worldedit-mod-7.3.8.jar`.
+
+## Большие целые числа
+
+Начиная с версии 1.4.0 в Spark108-Core доступен тип `ru.spark108.core.StackInteger`. Он хранит целое число со знаком, которое может выходить за диапазон `long`. Массив из 32-битных элементов растёт по мере необходимости. Тип подходит, например, для счётчика энергии.
+
+```java
+import java.math.BigInteger;
+import ru.spark108.core.StackInteger;
+
+StackInteger energy = new StackInteger(BigInteger.TEN.pow(30));
+energy.add(500);
+boolean paid = energy.trySubtract(1200);
+BigInteger snapshot = energy.toBigInteger();
+```
+
+Каждый вызов потокобезопасен, в том числе при работе с двумя числами. Цепочка вызовов не образует единую операцию. Для списания используйте `trySubtract(long)` или `trySubtract(StackInteger)`. Метод одновременно проверяет остаток и списывает сумму. Если энергии не хватает, он возвращает `false` и сохраняет прежний остаток. Отрицательная сумма вызывает `IllegalArgumentException`. Обычный `subtract` допускает отрицательный результат.
+
+Методы `add`, `subtract`, `multiply`, `divide` и `remainder` изменяют сам объект и возвращают его. Для независимой копии используйте `copy()`. Метод `limbCount()` показывает число занятых элементов массива, а `capacity()` — общее число выделенных элементов. После `clear()` число равно нулю, выделенная память остаётся доступной для повторного использования.
+
+Для вывода на экран используйте `toCompactString()`. Числа от `-4294967295` до `4294967295` включительно выводятся целиком. Для остальных метод берёт два старших 32-битных разряда и выводит приближённое значение, например `4.29 × 10^9` для `4294967296`. Метод `toString()` всегда возвращает точную десятичную запись.
+
+В конфигурациях Core значение `StackInteger` хранится как десятичная строка. Метод `section.get("capacity", StackInteger.class)` возвращает независимую копию.
 
 ## Регистрация конфигурации
 
@@ -12,7 +34,7 @@
 
 ```groovy
 dependencies {
-    implementation files('libs/Spark108-Core-neoforge-1.21.1-1.3.0.jar')
+    implementation files('libs/Spark108-Core-neoforge-1.21.1-1.4.0.jar')
 }
 ```
 
