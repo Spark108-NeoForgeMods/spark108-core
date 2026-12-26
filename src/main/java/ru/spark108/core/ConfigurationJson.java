@@ -6,13 +6,16 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
 import java.io.Writer;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -20,9 +23,24 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 final class ConfigurationJson {
-    static final Gson GSON = new GsonBuilder().serializeNulls().disableHtmlEscaping().create();
-    static final Gson PRETTY_GSON = new GsonBuilder().serializeNulls()
-            .disableHtmlEscaping().setPrettyPrinting().create();
+    static final Gson GSON = builder().create();
+    static final Gson PRETTY_GSON = builder().setPrettyPrinting().create();
+
+    private static GsonBuilder builder() {
+        // Store a consistent decimal snapshot. Never expose the mutable backing array.
+        return new GsonBuilder().serializeNulls().disableHtmlEscaping()
+                .registerTypeAdapter(StackInteger.class, new TypeAdapter<StackInteger>() {
+                    @Override
+                    public void write(JsonWriter out, StackInteger value) throws IOException {
+                        out.value(value.toString());
+                    }
+
+                    @Override
+                    public StackInteger read(JsonReader in) throws IOException {
+                        return new StackInteger(new BigInteger(in.nextString()));
+                    }
+                }.nullSafe());
+    }
 
     private ConfigurationJson() {
     }

@@ -2,22 +2,44 @@
 
 Библиотека JSON-конфигураций и выделения областей для модов Minecraft Forge 1.7.10. Для сборки нужен JDK 8. Запустите `./gradlew build` или `.\gradlew.bat build` в Windows. В `build/libs` появятся два файла.
 
-- `Spark108-Core-1.3.jar` положите в папку `mods` клиента или сервера Forge.
-- `Spark108-Core-1.3-dev.jar` подключите как зависимость в среде разработки ForgeGradle с MCP-именами.
+- `Spark108-Core-1.4.jar` положите в папку `mods` клиента или сервера Forge.
+- `Spark108-Core-1.4-dev.jar` подключите как зависимость в среде разработки ForgeGradle с MCP-именами.
 
 Если JAR WorldEdit уже есть на диске, укажите его при сборке через `-PworldEditJar=/path/to/worldedit-forge-mc1.7.10-6.1.1-dev.jar`.
 
+## Большие целые числа
+
+Начиная с версии 1.4 в Spark108-Core доступен тип `ru.spark108.core.StackInteger`. Он хранит целое число со знаком, которое может выходить за диапазон `long`. Массив из 32-битных элементов растёт по мере необходимости. Тип подходит, например, для счётчика энергии.
+
+```java
+import java.math.BigInteger;
+import ru.spark108.core.StackInteger;
+
+StackInteger energy = new StackInteger(BigInteger.TEN.pow(30));
+energy.add(500);
+boolean paid = energy.trySubtract(1200);
+BigInteger snapshot = energy.toBigInteger();
+```
+
+Каждый вызов потокобезопасен, в том числе при работе с двумя числами. Цепочка вызовов не образует единую операцию. Для списания используйте `trySubtract(long)` или `trySubtract(StackInteger)`. Метод одновременно проверяет остаток и списывает сумму. Если энергии не хватает, он возвращает `false` и сохраняет прежний остаток. Отрицательная сумма вызывает `IllegalArgumentException`. Обычный `subtract` допускает отрицательный результат.
+
+Методы `add`, `subtract`, `multiply`, `divide` и `remainder` изменяют сам объект и возвращают его. Для независимой копии используйте `copy()`. Метод `limbCount()` показывает число занятых элементов массива, а `capacity()` — общее число выделенных элементов. После `clear()` число равно нулю, выделенная память остаётся доступной для повторного использования.
+
+Для вывода на экран используйте `toCompactString()`. Числа от `-4294967295` до `4294967295` включительно выводятся целиком. Для остальных метод берёт два старших 32-битных разряда и выводит приближённое значение, например `4.29 × 10^9` для `4294967296`. Метод `toString()` всегда возвращает точную десятичную запись.
+
+В конфигурациях Core значение `StackInteger` хранится как десятичная строка. Метод `section.get("capacity", StackInteger.class)` возвращает независимую копию.
+
 ## Регистрация конфигурации
 
-Положите `Spark108-Core-1.3-dev.jar` в папку `libs` своего проекта и добавьте зависимость в его `build.gradle`.
+Положите `Spark108-Core-1.4-dev.jar` в папку `libs` своего проекта и добавьте зависимость в его `build.gradle`.
 
 ```groovy
 dependencies {
-    implementation files('libs/Spark108-Core-1.3-dev.jar')
+    implementation files('libs/Spark108-Core-1.4-dev.jar')
 }
 ```
 
-Для старого шаблона ForgeGradle с Gradle 2.x используйте `compile files('libs/Spark108-Core-1.3-dev.jar')`. При установке готового мода положите обычный `Spark108-Core-1.3.jar` рядом с ним в папку `mods`.
+Для старого шаблона ForgeGradle с Gradle 2.x используйте `compile files('libs/Spark108-Core-1.4-dev.jar')`. При установке готового мода положите обычный `Spark108-Core-1.4.jar` рядом с ним в папку `mods`.
 
 Зависимость в `@Mod` задаёт порядок загрузки. В `preInit` сначала зарегистрируйте обработчик, затем секцию и примените загруженные значения.
 
