@@ -4,7 +4,7 @@
 
 ## Установка и сборка
 
-Для сборки нужен JDK 21. Запустите `./gradlew build` или `.\gradlew.bat build` в Windows. Установите `build/libs/Spark108-Core-neoforge-1.21.1-1.4.0.jar` на клиент и сервер. Для сборки без загрузки WorldEdit из Modrinth укажите путь к его JAR через `-PworldEditJar=/path/to/worldedit-mod-7.3.8.jar`.
+Для сборки нужен JDK 21. Запустите `./gradlew build` или `.\gradlew.bat build` в Windows. Установите `build/libs/Spark108-Core-neoforge-1.21.1-1.5.0.jar` на клиент и сервер. Для сборки без загрузки WorldEdit из Modrinth укажите путь к его JAR через `-PworldEditJar=/path/to/worldedit-mod-7.3.8.jar`.
 
 ## Большие целые числа
 
@@ -28,13 +28,27 @@ BigInteger snapshot = energy.toBigInteger();
 
 В конфигурациях Core значение `StackInteger` хранится как десятичная строка. Метод `section.get("capacity", StackInteger.class)` возвращает независимую копию.
 
+## Передача энергии
+
+С версии 1.5.0 блоки могут обмениваться целыми RF через `ru.spark108.core.energy.IStackEnergyStorage`. Зарегистрируйте обработчик для `IStackEnergyStorage.BLOCK` в `RegisterCapabilitiesEvent`. Вызывайте его в серверном потоке, указывая сторону соседнего блока. Если сосед поддерживает одновременно этот интерфейс и FE, используйте один из них.
+
+```java
+var receiver = level.getCapability(IStackEnergyStorage.BLOCK, neighbor, side.getOpposite());
+if (receiver != null && receiver.canReceive()) {
+    StackInteger accepted = receiver.receiveEnergy(available, false);
+    available.subtract(accepted);
+}
+```
+
+`receiveEnergy` и `extractEnergy` возвращают фактически переданное количество в пределах запроса. При `simulate = true` обработчик только оценивает возможную передачу. Входные числа остаются неизменными. `getEnergyStored()` и `getMaxEnergyStored()` возвращают независимые копии, значение `-1` для максимума означает неограниченную ёмкость. Направление передачи проверяется методами `canReceive()` и `canExtract()`.
+
 ## Регистрация конфигурации
 
 В проекте мода подключите JAR как зависимость.
 
 ```groovy
 dependencies {
-    implementation files('libs/Spark108-Core-neoforge-1.21.1-1.4.0.jar')
+    implementation files('libs/Spark108-Core-neoforge-1.21.1-1.5.0.jar')
 }
 ```
 
