@@ -94,9 +94,13 @@ final class ConfigCommand extends CommandBase {
                     return Collections.emptyList();
                 }
                 ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-                candidates = config == null ? Collections.emptySet() : config.getKeys();
+                candidates = config == null || ConfigManager.protectedFromCommands(config)
+                        ? Collections.emptySet() : config.getKeys();
             } else {
                 candidates = ConfigManager.list(Arrays.copyOf(parts, level));
+                if (level == 2 && includeKeys) {
+                    candidates.removeIf(file -> protectedFile(parts, file));
+                }
             }
             String partial = parts[level];
             // The chat replaces the entire address argument, so keep its completed levels.
@@ -124,7 +128,7 @@ final class ConfigCommand extends CommandBase {
         }
         try {
             ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-            if (config == null) {
+            if (config == null || ConfigManager.protectedFromCommands(config)) {
                 return Collections.emptyList();
             }
             List<String> matches = new ArrayList<>();
@@ -208,6 +212,7 @@ final class ConfigCommand extends CommandBase {
             throw new WrongUsageException(usage);
         }
         ConfigurationSection section = section(parts);
+        requireAccess(sender, section);
         String key = parts[3];
         try {
             if (set) {
@@ -221,12 +226,25 @@ final class ConfigCommand extends CommandBase {
         } catch (IOException failure) {
             throw commandError("Could not save " + address + ". " + failure.getMessage());
         }
+        if (set || reset) {
+            // A change listener may also change the access rules.
+            requireAccess(sender, section);
+        }
         IChatComponent name = colored(address, AQUA);
         IChatComponent value = colored(" = ", GRAY).appendSibling(colored(section.get(key).toString(), WHITE));
         if (set || reset) {
             send(sender, colored(set ? "Saved " : "Reset ", GREEN), name, value);
         } else {
             send(sender, name, value);
+        }
+    }
+
+    private void requireAccess(ICommandSender sender, ConfigurationSection section) {
+        if (ConfigManager.protectedFromCommands(section)) {
+            synchronized (pendingResets) {
+                pendingResets.remove(sender);
+            }
+            throw commandError(ConfigEditor.PROTECTED);
         }
     }
 
@@ -254,7 +272,12 @@ final class ConfigCommand extends CommandBase {
         }
         Set<String> entries;
         if (address.length == 3) {
-            entries = section(address).getKeys();
+            ConfigurationSection section = section(address);
+            if (ConfigManager.protectedFromCommands(section)) {
+                send(sender, colored(section.address(), AQUA), colored(" — " + ConfigEditor.PROTECTED, YELLOW));
+                return;
+            }
+            entries = section.getKeys();
         } else {
             entries = ConfigManager.list(address);
             if (address.length > 0 && entries.isEmpty()) {
@@ -265,8 +288,15 @@ final class ConfigCommand extends CommandBase {
         send(sender, colored(LIST_LABELS[address.length], AQUA),
                 colored(" (" + entries.size() + ")" + scope, GRAY));
         for (String entry : entries) {
-            sender.addChatMessage(colored("  - ", GRAY).appendSibling(colored(entry, WHITE)));
+            boolean locked = address.length == 2 && protectedFile(address, entry);
+            sender.addChatMessage(colored("  - ", GRAY).appendSibling(colored(entry, WHITE))
+                    .appendSibling(colored(locked ? " — " + ConfigEditor.PROTECTED : "", YELLOW)));
         }
+    }
+
+    private static boolean protectedFile(String[] address, String file) {
+        ConfigurationSection section = ConfigManager.get(address[1], file, address[0]);
+        return section != null && ConfigManager.protectedFromCommands(section);
     }
 
     private ConfigurationSection section(String[] address) {
@@ -280,18 +310,23 @@ final class ConfigCommand extends CommandBase {
     private void reload(ICommandSender sender) {
         int reloaded = 0;
         int failed = 0;
+        int skipped = 0;
         for (ConfigurationSection section : ConfigManager.registeredSections()) {
+            if (ConfigManager.protectedFromCommands(section)) {
+                skipped++;
+                continue;
+            }
             try {
                 section.reload();
                 reloaded++;
             } catch (IOException failure) {
                 failed++;
-                send(sender, colored("Could not reload ", RED), colored(section.address(), AQUA),
-                        colored(". " + failure.getMessage(), GRAY));
+                send(sender, colored("Could not reload ", RED), colored(section.address(), AQUA));
             }
         }
         send(sender, colored("Reloaded " + reloaded, GREEN), colored(" | ", GRAY),
-                colored("Failed " + failed, failed == 0 ? GRAY : RED));
+                colored("Failed " + failed, failed == 0 ? GRAY : RED),
+                colored(skipped == 0 ? "" : " | " + ConfigEditor.PROTECTED + " " + skipped, YELLOW));
     }
 
     private void send(ICommandSender sender, IChatComponent... parts) {

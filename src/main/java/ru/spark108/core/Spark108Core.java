@@ -34,7 +34,10 @@ public final class Spark108Core {
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         ConfigManager.initialize(event.getModConfigurationDirectory().toPath());
-        ConfigurationSection settings = new ConfigurationSection("core").add(SELECTION_PREVIEW_ENABLED, true);
+        ConfigurationSection settings = new ConfigurationSection("core")
+                .describe("Spark108-Core", "Настройки отображения выделенных областей.")
+                .add(SELECTION_PREVIEW_ENABLED, true, "Показывать выделение",
+                        "Отображает в мире границы области, выделенной игроком.");
         settings.addChangeListener(Spark108Core::applySettings);
         ConfigManager.register(settings);
         applySettings(settings);

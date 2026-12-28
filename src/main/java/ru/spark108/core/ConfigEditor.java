@@ -11,14 +11,18 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 import static ru.spark108.core.ConfigurationJson.GSON;
 
-/** The catalog contains only names. Values are fetched for one registered section at a time. */
+/** The catalog contains only section metadata. Fetch values and field labels one file at a time. */
 public final class ConfigEditor {
+    public static final String PROTECTED = "Защищено";
     private static final int MAX_REQUEST = 30 * 1024;
     private static final int MAX_RESPONSE = 512 * 1024;
 
@@ -34,6 +38,8 @@ public final class ConfigEditor {
 
     public static final class Response {
         public Map<String, String> files;
+        public Set<String> protectedFiles;
+        public Map<String, ConfigurationSection.Display> labels;
         public String address;
         public long revision;
         public String document;
@@ -65,8 +71,16 @@ public final class ConfigEditor {
     static String catalog(Function<String, String> modName) {
         Response result = new Response();
         result.files = new LinkedHashMap<>();
+        result.protectedFiles = new LinkedHashSet<>();
+        result.labels = new LinkedHashMap<>();
         for (ConfigurationSection section : ConfigManager.registeredSections()) {
             result.files.put(section.address(), modName.apply(section.getModId()));
+            if (section.display() != null) {
+                result.labels.put(section.address(), section.display());
+            }
+            if (ConfigManager.protectedFromCommands(section)) {
+                result.protectedFiles.add(section.address());
+            }
         }
         return encode(result);
     }
@@ -93,6 +107,9 @@ public final class ConfigEditor {
         if (section == null) {
             return error("Файл не зарегистрирован.");
         }
+        if (ConfigManager.protectedFromCommands(section)) {
+            return denied(section);
+        }
         if (request.json != null) {
             JsonElement value;
             try {
@@ -107,6 +124,9 @@ public final class ConfigEditor {
             } catch (IOException failure) {
                 return error("Сервер не смог записать файл.");
             }
+            if (ConfigManager.protectedFromCommands(section)) {
+                return denied(section);
+            }
         }
 
         Response result = new Response();
@@ -116,9 +136,18 @@ public final class ConfigEditor {
             result.document = section.document();
         }
         result.choices = new LinkedHashMap<>();
+        result.labels = section.fieldDisplays();
         for (String key : section.getKeys()) {
             result.choices.put(key, section.valueChoices(key));
         }
+        return encode(result);
+    }
+
+    private static String denied(ConfigurationSection section) {
+        Response result = new Response();
+        result.address = section.address();
+        result.protectedFiles = Collections.singleton(section.address());
+        result.error = PROTECTED;
         return encode(result);
     }
 
