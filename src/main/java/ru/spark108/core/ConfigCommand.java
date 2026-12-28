@@ -108,7 +108,7 @@ final class ConfigCommand {
                 return;
             }
             ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-            if (config == null) {
+            if (config == null || ConfigManager.protectedFromCommands(config)) {
                 return;
             }
             candidates = config.getKeys();
@@ -119,6 +119,9 @@ final class ConfigCommand {
         String prefix = input.substring(0, input.length() - partial.length());
         for (String candidate : candidates) {
             if (startsWith(candidate, partial)) {
+                if (level == 2 && includeKeys && protectedFile(parts, candidate)) {
+                    continue;
+                }
                 builder.suggest(prefix + candidate);
             }
         }
@@ -130,7 +133,7 @@ final class ConfigCommand {
             return;
         }
         ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-        if (config == null) {
+        if (config == null || ConfigManager.protectedFromCommands(config)) {
             return;
         }
         String partial = builder.getRemaining();
@@ -179,6 +182,7 @@ final class ConfigCommand {
         }
         try {
             ConfigurationSection section = section(parts);
+            requireAccess(sender, section);
             String key = parts[3];
             if (set) {
                 section.set(key, input.substring(separator + 1));
@@ -187,6 +191,10 @@ final class ConfigCommand {
                     return 0;
                 }
                 section.reset(key);
+            }
+            if (set || reset) {
+                // A change listener may also change the access rules.
+                requireAccess(sender, section);
             }
             Component name = colored(address, AQUA);
             Component value = colored(" = ", GRAY).append(colored(section.get(key).toString(), WHITE));
@@ -200,6 +208,13 @@ final class ConfigCommand {
             throw commandError(failure.getMessage());
         } catch (IOException failure) {
             throw commandError("Could not save " + address + ". " + failure.getMessage());
+        }
+    }
+
+    private void requireAccess(CommandSourceStack sender, ConfigurationSection section) throws CommandSyntaxException {
+        if (ConfigManager.protectedFromCommands(section)) {
+            pendingResets.remove(sender.source);
+            throw commandError(ConfigEditor.PROTECTED);
         }
     }
 
@@ -222,7 +237,16 @@ final class ConfigCommand {
         }
         Set<String> entries;
         try {
-            entries = address.length == 3 ? section(address).getKeys() : ConfigManager.list(address);
+            if (address.length == 3) {
+                ConfigurationSection section = section(address);
+                if (ConfigManager.protectedFromCommands(section)) {
+                    send(sender, colored(path, AQUA), colored(" — " + ConfigEditor.PROTECTED, YELLOW));
+                    return 0;
+                }
+                entries = section.getKeys();
+            } else {
+                entries = ConfigManager.list(address);
+            }
         } catch (IllegalArgumentException failure) {
             throw commandError(failure.getMessage());
         }
@@ -233,9 +257,16 @@ final class ConfigCommand {
         send(sender, colored(LIST_LABELS[address.length], AQUA),
                 colored(" (" + entries.size() + ")" + scope, GRAY));
         for (String entry : entries) {
-            sender.sendSuccess(() -> colored("  - ", GRAY).append(colored(entry, WHITE)), false);
+            boolean locked = address.length == 2 && protectedFile(address, entry);
+            sender.sendSuccess(() -> colored("  - ", GRAY).append(colored(entry, WHITE))
+                    .append(colored(locked ? " — " + ConfigEditor.PROTECTED : "", YELLOW)), false);
         }
         return entries.size();
+    }
+
+    private static boolean protectedFile(String[] address, String file) {
+        ConfigurationSection section = ConfigManager.get(address[1], file, address[0]);
+        return section != null && ConfigManager.protectedFromCommands(section);
     }
 
     private static ConfigurationSection section(String[] address) throws CommandSyntaxException {
@@ -249,18 +280,23 @@ final class ConfigCommand {
     private static int reload(CommandSourceStack sender) {
         int reloaded = 0;
         int failed = 0;
+        int skipped = 0;
         for (ConfigurationSection section : ConfigManager.registeredSections()) {
+            if (ConfigManager.protectedFromCommands(section)) {
+                skipped++;
+                continue;
+            }
             try {
                 section.reload();
                 reloaded++;
             } catch (IOException failure) {
                 failed++;
-                send(sender, colored("Could not reload ", RED), colored(section.address(), AQUA),
-                        colored(". " + failure.getMessage(), GRAY));
+                send(sender, colored("Could not reload ", RED), colored(section.address(), AQUA));
             }
         }
         send(sender, colored("Reloaded " + reloaded, GREEN), colored(" | ", GRAY),
-                colored("Failed " + failed, failed == 0 ? GRAY : RED));
+                colored("Failed " + failed, failed == 0 ? GRAY : RED),
+                colored(skipped == 0 ? "" : " | " + ConfigEditor.PROTECTED + " " + skipped, YELLOW));
         return reloaded;
     }
 

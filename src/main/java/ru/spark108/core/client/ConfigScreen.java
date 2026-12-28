@@ -30,7 +30,7 @@ public final class ConfigScreen extends Screen {
 
     private ConfigScreen(ConfigEditor.Response catalog) {
         super(Component.literal("Настройки сервера"));
-        browser = new ConfigBrowser(catalog.files);
+        browser = new ConfigBrowser(catalog.files, catalog.labels, catalog.protectedFiles);
         files = new Rows(browser.files);
         fields = new Rows(browser.fields);
     }
@@ -40,9 +40,9 @@ public final class ConfigScreen extends Screen {
         if (response.files != null) {
             client.setScreen(new ConfigScreen(response));
         } else if (client.screen instanceof ConfigScreen screen) {
-            if (screen.browser.pending && (response.error != null || response.address.equals(screen.browser.address))) {
+            if (screen.browser.pending && (response.address == null || response.address.equals(screen.browser.address))) {
                 screen.browser.receive(response);
-                if (response.error == null) {
+                if (response.error == null || response.protectedFiles != null) {
                     screen.refresh();
                 } else {
                     screen.updateButtons();
@@ -89,7 +89,8 @@ public final class ConfigScreen extends Screen {
         });
         editor.setValueListener(browser::setDraft);
         if (browser.address == null && !browser.files.isEmpty()) {
-            select(browser.files.get(0));
+            select(browser.files.stream().filter(row -> !browser.isProtected(row.id))
+                    .findFirst().orElse(browser.files.get(0)));
         } else {
             refresh();
         }
@@ -110,7 +111,10 @@ public final class ConfigScreen extends Screen {
             return;
         }
         fields.offset = 0;
-        ConfigPacket.send(browser.open(row.id));
+        String request = browser.open(row.id);
+        if (request != null) {
+            ConfigPacket.send(request);
+        }
         refresh();
     }
 
@@ -147,7 +151,7 @@ public final class ConfigScreen extends Screen {
         boolean ready = !browser.pending;
         boolean editing = browser.editing();
         boolean dirty = browser.dirty();
-        settings.visible = document.visible = browser.key == null;
+        settings.visible = document.visible = browser.currentField == null && !browser.isProtected(browser.address);
         settings.active = ready && browser.raw && !dirty;
         document.active = ready && browser.loaded() && !browser.raw;
         editor.visible = editing && browser.choices.isEmpty();
@@ -172,16 +176,19 @@ public final class ConfigScreen extends Screen {
         center(g, "Моды и файлы", right, 10, files.w, WHITE);
         center(g, "Поиск", right, height - 61, files.w, WHITE);
         files.draw(g, mouseX, mouseY, browser.address, "Нет файлов");
-        if (!browser.editing()) {
+        ConfigBrowser.Row current = browser.currentField;
+        if (browser.isProtected(browser.address)) {
+            center(g, ConfigEditor.PROTECTED, 6, 32, leftWidth, 0xffcc66);
+        } else if (!browser.editing()) {
             fields.draw(g, mouseX, mouseY, null, browser.pending ? "" : "Нет настроек");
-        } else if (browser.key != null) {
-            center(g, browser.key, 6, 32, leftWidth, WHITE);
+        } else if (current != null) {
+            center(g, current.title, 6, 32, leftWidth, WHITE);
         }
         if (mouseX <= leftWidth + 6) {
             if (mouseY >= 8 && mouseY < 21 && !path.equals(fit(path, leftWidth))) {
                 tooltip = path;
-            } else if (browser.key != null && mouseY >= 30 && mouseY < 43 && !browser.key.equals(fit(browser.key, leftWidth))) {
-                tooltip = browser.key;
+            } else if (current != null && mouseY >= 30 && mouseY < 43) {
+                tooltip = current.tooltip();
             }
         }
         String status = browser.status;
@@ -367,8 +374,14 @@ public final class ConfigScreen extends Screen {
                 ConfigBrowser.Row row = rows.get(i + offset);
                 int top = y + i * ROW_HEIGHT;
                 boolean hovered = mx >= x && mx < end && my >= top && my < top + ROW_HEIGHT;
-                if (hovered && (!fit(row.title, limit).equals(row.title) || !fit(row.detail, limit).equals(row.detail))) {
-                    tooltip = this == files ? row.title + "\n" + path(row.id) : row.title + "\n" + row.detail;
+                boolean locked = this == files && browser.isProtected(row.id);
+                String detail = locked ? ConfigEditor.PROTECTED + " · " + row.detail : row.detail;
+                if (hovered && (locked || !row.description.isEmpty() || !row.title.equals(row.originalTitle)
+                        || !fit(row.title, limit).equals(row.title) || !fit(detail, limit).equals(detail))) {
+                    tooltip = row.tooltip() + "\n" + (this == files ? path(row.id) : row.detail);
+                    if (locked) {
+                        tooltip += "\n" + ConfigEditor.PROTECTED;
+                    }
                 }
                 if (row.id.equals(selected)) {
                     g.fill(x, top, end, top + ROW_HEIGHT, 0xff808080);
@@ -377,7 +390,7 @@ public final class ConfigScreen extends Screen {
                     g.fill(x, top, end, top + ROW_HEIGHT, 0x35ffffff);
                 }
                 g.drawString(font, fit(row.title, limit), x + 5, top + 4, WHITE);
-                g.drawString(font, fit(row.detail, limit), x + 5, top + 14, GRAY);
+                g.drawString(font, fit(detail, limit), x + 5, top + 14, locked ? 0xffcc66 : GRAY);
             }
             if (maxOffset() > 0) {
                 int thumb = thumbHeight();

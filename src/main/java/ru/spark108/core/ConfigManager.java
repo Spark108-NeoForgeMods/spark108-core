@@ -4,26 +4,41 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 public final class ConfigManager {
     private static final Map<Path, ConfigurationSection> SECTIONS = new LinkedHashMap<>();
+    private static final Set<Path> PROTECTED = new HashSet<>();
+    private static final List<Predicate<Path>> PROTECTION_RULES = new CopyOnWriteArrayList<>();
     private static Path configDirectory;
 
     private ConfigManager() {
     }
 
     static synchronized void initialize(Path directory) {
-        configDirectory = directory.toAbsolutePath().normalize();
+        Path next = directory.toAbsolutePath().normalize();
+        if (!next.equals(configDirectory)) {
+            SECTIONS.clear();
+            PROTECTED.clear();
+            configDirectory = next;
+        }
     }
 
     /** Loads the section from disk and creates its default file if needed. */
-    public static synchronized void register(ConfigurationSection section) {
+    public static void register(ConfigurationSection section) {
+        register(section, false);
+    }
+
+    /** Protected files remain accessible to mods but cannot be opened or changed via /cmgr. */
+    public static synchronized void register(ConfigurationSection section, boolean protectedConfig) {
         Objects.requireNonNull(section, "section");
         if (configDirectory == null) {
             throw new IllegalStateException("Register configurations after Spark108-Core has initialized on NeoForge.");
@@ -38,6 +53,41 @@ public final class ConfigManager {
             throw new UncheckedIOException("Could not register " + section.address() + " at " + file, failure);
         }
         SECTIONS.put(file, section);
+        if (protectedConfig) {
+            PROTECTED.add(file);
+        }
+    }
+
+    /** Tests the registration flag only, without invoking rules. The path is relative to config/. */
+    public static synchronized boolean isProtected(Path relativePath) {
+        Path path = relativePath.normalize();
+        if (path.getRoot() != null || path.toString().isEmpty() || path.startsWith("..")) {
+            throw new IllegalArgumentException("Expected a file path relative to config/.");
+        }
+        return configDirectory != null && PROTECTED.contains(configDirectory.resolve(path));
+    }
+
+    /** A rule returning true denies /cmgr access. It receives the file path relative to config/. */
+    public static void addProtectionRule(Predicate<Path> rule) {
+        PROTECTION_RULES.add(Objects.requireNonNull(rule, "rule"));
+    }
+
+    static boolean protectedFromCommands(ConfigurationSection section) {
+        Path path = Path.of(section.getRoot(), section.getModId(), section.getFileName() + ".json");
+        if (isProtected(path)) {
+            return true;
+        }
+        // Rules can read their own configuration. Never run them under a registry or section lock.
+        for (Predicate<Path> rule : PROTECTION_RULES) {
+            try {
+                if (rule.test(path)) {
+                    return true;
+                }
+            } catch (Exception failure) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static ConfigurationSection get(String modId) {

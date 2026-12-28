@@ -36,6 +36,8 @@ public final class ConfigurationSection {
     private final String fileName;
     private final String root;
     private final Map<String, Field> fields = new LinkedHashMap<>();
+    private Display display;
+    private final Map<String, Display> fieldDisplays = new LinkedHashMap<>();
     private final CopyOnWriteArrayList<Consumer<ConfigurationSection>> listeners = new CopyOnWriteArrayList<>();
     private Path file;
     private JsonObject values;
@@ -67,8 +69,36 @@ public final class ConfigurationSection {
         return root;
     }
 
+    /** Optional GUI labels. These never change the section address, field keys or JSON on disk. */
+    public record Display(String title, String description) {
+        public Display {
+            title = Objects.requireNonNullElse(title, "").strip();
+            description = Objects.requireNonNullElse(description, "").strip();
+        }
+    }
+
+    public synchronized ConfigurationSection describe(String title, String description) {
+        if (file != null) {
+            throw new IllegalStateException("Configuration labels are fixed after registration.");
+        }
+        display = new Display(title, description);
+        return this;
+    }
+
+    synchronized Display display() {
+        return display;
+    }
+
+    synchronized Map<String, Display> fieldDisplays() {
+        return Map.copyOf(fieldDisplays);
+    }
+
     /** Declares a field and its default value before registration. */
-    public synchronized ConfigurationSection add(String key, Object defaultValue) {
+    public ConfigurationSection add(String key, Object defaultValue) {
+        return add(key, defaultValue, null, null);
+    }
+
+    public synchronized ConfigurationSection add(String key, Object defaultValue, String title, String description) {
         if (file != null) {
             throw new IllegalStateException("Configuration fields are fixed after registration.");
         }
@@ -79,6 +109,9 @@ public final class ConfigurationSection {
             throw new IllegalArgumentException("Configuration field already declared: " + key);
         }
         fields.put(key, new Field(defaultValue));
+        if (title != null || description != null) {
+            fieldDisplays.put(key, new Display(title, description));
+        }
         return this;
     }
 
