@@ -4,26 +4,23 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
 import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
-import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.JsonWriter;
 
 import java.io.IOException;
-import java.io.Reader;
-import java.io.StringReader;
 import java.io.Writer;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 final class ConfigurationJson {
     static final Gson GSON = builder().create();
-    static final Gson PRETTY_GSON = builder().setPrettyPrinting().create();
 
     private static GsonBuilder builder() {
         // Store a consistent decimal snapshot. Never expose the mutable backing array.
@@ -45,41 +42,48 @@ final class ConfigurationJson {
     }
 
     static JsonElement parse(String text) throws IOException {
-        return parse(new StringReader(text));
+        return new Json5Reader(text).read();
     }
 
-    private static JsonElement parse(Reader source) throws IOException {
-        JsonReader reader = new JsonReader(source);
-        try {
-            JsonElement element = GSON.getAdapter(JsonElement.class).read(reader);
-            if (reader.peek() != JsonToken.END_DOCUMENT) {
-                throw new IOException("Unexpected data following the JSON value.");
+    static Path legacyPath(Path file) {
+        String name = file.getFileName().toString();
+        return file.resolveSibling(name.substring(0, name.length() - ".json5".length()) + ".json");
+    }
+
+    /** A deleted .json5 must not restore obsolete grants on the next startup. */
+    static void archive(Path legacy) throws IOException {
+        String backup = legacy.getFileName() + ".bak";
+        for (int i = 0; ; i++) {
+            try {
+                Files.move(legacy, legacy.resolveSibling(i == 0 ? backup : backup + "." + i));
+                return;
+            } catch (FileAlreadyExistsException occupied) {
+                // Never overwrite an earlier backup.
             }
-            return element;
-        } catch (JsonParseException | IllegalStateException | NumberFormatException invalid) {
-            throw new IOException("Invalid JSON. " + invalid.getMessage(), invalid);
         }
+    }
+
+    static Json5Reader open(Path file) throws IOException {
+        ByteBuffer bytes = ByteBuffer.wrap(Files.readAllBytes(file));
+        return new Json5Reader(StandardCharsets.UTF_8.newDecoder().decode(bytes).toString());
     }
 
     static JsonObject read(Path file) throws IOException {
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            JsonElement value = parse(reader);
-            if (!value.isJsonObject()) {
-                throw new IOException("Expected a JSON object at the top level.");
-            }
-            return value.getAsJsonObject();
-        }
+        return open(file).readObject();
     }
 
-    static void write(Path file, JsonObject values) throws IOException {
+    static void write(Path file, String document, boolean create) throws IOException {
         Path directory = Files.createDirectories(file.getParent());
         Path temporaryFile = Files.createTempFile(directory, ".spark108-", ".tmp");
         try {
             try (Writer writer = Files.newBufferedWriter(temporaryFile, StandardCharsets.UTF_8)) {
-                PRETTY_GSON.toJson(values, writer);
+                writer.write(document);
                 writer.write('\n');
-            } catch (JsonParseException failure) {
-                throw new IOException("Could not write JSON.", failure);
+            }
+            if (create) {
+                // A concurrent migration or manual creation must never be overwritten.
+                Files.move(temporaryFile, file);
+                return;
             }
             try {
                 Files.move(temporaryFile, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);

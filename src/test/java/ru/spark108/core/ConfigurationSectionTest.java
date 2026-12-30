@@ -15,7 +15,7 @@ class ConfigurationSectionTest {
         var section = new ConfigurationSection("example").add("text", "Привет").add("limits.n", 12);
         var notifications = new AtomicInteger();
         section.addChangeListener(ignored -> notifications.incrementAndGet());
-        Path file = temp.resolve("example/config.json");
+        Path file = temp.resolve("example/config.json5");
         section.register(file);
         assertTrue(Files.isRegularFile(file));
         assertEquals(0, notifications.get());
@@ -38,7 +38,7 @@ class ConfigurationSectionTest {
     void preservesUnknownFieldsAndRejectsUnsafePaths(@TempDir Path temp) throws IOException {
         assertThrows(IllegalArgumentException.class, () -> new ConfigurationSection("../example"));
         var section = new ConfigurationSection("example").add("preview", true);
-        Path file = Files.writeString(temp.resolve("example.json"), "{\"keep\":123}");
+        Path file = Files.writeString(temp.resolve("example.json5"), "{\"keep\":123}");
         section.register(file);
         assertTrue(section.get("preview", Boolean.class));
         section.set("preview", "false");

@@ -80,7 +80,7 @@ public class ConfigEditorTest {
 
     @Test
     public void documentIsValidatedBeforeOneWriteAndOneNotification() throws IOException {
-        Path path = folder.resolve("test.json");
+        Path path = folder.resolve("test.json5");
         Files.write(path, "{\"extra\":[1],\"n\":3}".getBytes(StandardCharsets.UTF_8));
         ConfigurationSection section = new ConfigurationSection("sample").add("flag", true).add("n", 1);
         section.register(path);

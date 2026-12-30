@@ -1,14 +1,10 @@
 package ru.spark108.core;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import com.google.gson.stream.JsonReader;
-import com.google.gson.stream.JsonToken;
 
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -46,7 +42,11 @@ public final class ConfigEditor {
         public String error;
 
         public JsonObject values() {
-            return GSON.fromJson(document, JsonObject.class);
+            try {
+                return ConfigManager.parseJson5(document);
+            } catch (IOException invalid) {
+                throw new IllegalArgumentException("Invalid JSON5 from server.", invalid);
+            }
         }
     }
 
@@ -118,14 +118,15 @@ public final class ConfigEditor {
             return denied(section);
         }
         if (request.json != null) {
+            Json5Reader input = new Json5Reader(request.json);
             JsonElement value;
             try {
-                value = parseEdit(request.json);
+                value = request.key == null ? input.read() : input.readField();
             } catch (IOException | RuntimeException invalid) {
-                return error("Ошибка JSON. " + invalid.getMessage());
+                return error("Ошибка JSON5. " + invalid.getMessage());
             }
             try {
-                section.edit(request.revision, request.key, value);
+                section.edit(request.revision, request.key, value, input.comments);
             } catch (IllegalArgumentException invalid) {
                 return error(invalid.getMessage());
             } catch (IOException failure) {
@@ -156,49 +157,6 @@ public final class ConfigEditor {
         result.protectedFiles = Set.of(section.address());
         result.error = PROTECTED;
         return encode(result);
-    }
-
-    // Gson normally keeps the last occurrence of a duplicate key. Reject ambiguous edits
-    // and bound nesting before any recursive validation or pretty-printing on the server.
-    private static JsonElement parseEdit(String json) throws IOException {
-        JsonReader input = new JsonReader(new StringReader("[" + json + "]"));
-        input.beginArray();
-        JsonElement value = readValue(input, 0);
-        input.endArray();
-        if (input.peek() != JsonToken.END_DOCUMENT) {
-            throw new IOException("Ожидалось одно значение.");
-        }
-        return value;
-    }
-
-    private static JsonElement readValue(JsonReader input, int depth) throws IOException {
-        if (depth > 64) {
-            throw new IOException("Слишком много уровней вложенности.");
-        }
-        switch (input.peek()) {
-            case BEGIN_OBJECT:
-                JsonObject object = new JsonObject();
-                input.beginObject();
-                while (input.hasNext()) {
-                    String key = input.nextName();
-                    if (object.has(key)) {
-                        throw new IOException("Повторяется ключ " + key);
-                    }
-                    object.add(key, readValue(input, depth + 1));
-                }
-                input.endObject();
-                return object;
-            case BEGIN_ARRAY:
-                JsonArray array = new JsonArray();
-                input.beginArray();
-                while (input.hasNext()) {
-                    array.add(readValue(input, depth + 1));
-                }
-                input.endArray();
-                return array;
-            default:
-                return GSON.getAdapter(JsonElement.class).read(input);
-        }
     }
 
     private static String encode(Response result) {

@@ -7,7 +7,7 @@ modId="spark108core"
 version="${version}"
 displayName="Spark108-Core"
 authors="Spark108"
-description="Общие JSON-настройки, команда /cmgr, выделение областей и передача энергии с помощью StackInteger."
+description="Общие JSON5-настройки, команда /cmgr, выделение областей и передача энергии с помощью StackInteger."
 
 [[dependencies.spark108core]]
 modId="neoforge"

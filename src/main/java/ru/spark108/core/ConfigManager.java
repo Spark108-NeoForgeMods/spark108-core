@@ -2,6 +2,7 @@ package ru.spark108.core;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -18,9 +19,11 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 public final class ConfigManager {
     private static final String ALLOWED_NICKNAMES = "allowedNicknames";
+    private static final Pattern ARCHIVE = Pattern.compile("(?i)(\\.json)\\.bak(?:\\.[0-9]+)?$");
     private static final Map<Path, ConfigurationSection> SECTIONS = new LinkedHashMap<>();
     private static final Set<Path> PROTECTED = new HashSet<>();
     private static final List<Predicate<Path>> PROTECTION_RULES = new CopyOnWriteArrayList<>();
@@ -65,6 +68,11 @@ public final class ConfigManager {
         }
     }
 
+    /** Parses a single JSON5 object without resolving files or changing the configuration registry. */
+    public static JsonObject parseJson5(String text) throws IOException {
+        return new Json5Reader(text).readObject();
+    }
+
     /** Loads the section from disk and creates its default file if needed. */
     public static void register(ConfigurationSection section) {
         register(section, false);
@@ -81,23 +89,27 @@ public final class ConfigManager {
             throw new IllegalStateException("Configuration already registered: " + section.address());
         }
         try {
-            section.register(file);
+            section.register(file, protectedConfig);
         } catch (IOException failure) {
             throw new UncheckedIOException("Could not register " + section.address() + " at " + file, failure);
         }
         SECTIONS.put(file, section);
         if (protectedConfig) {
             PROTECTED.add(file);
+            PROTECTED.add(ConfigurationJson.legacyPath(file));
         }
     }
 
-    /** Tests the registration flag only, without invoking rules. The path is relative to config/. */
+    /** Tests the registration flag for .json5, .json and archived .json.bak paths, relative to config/. */
     public static synchronized boolean isProtected(Path relativePath) {
         Path path = relativePath.normalize();
         if (path.getRoot() != null || path.toString().isEmpty() || path.startsWith("..")) {
             throw new IllegalArgumentException("Expected a file path relative to config/.");
         }
-        return configDirectory != null && PROTECTED.contains(configDirectory.resolve(path));
+        if (configDirectory == null) return false;
+        String name = path.getFileName().toString();
+        path = path.resolveSibling(ARCHIVE.matcher(name).replaceFirst("$1"));
+        return PROTECTED.contains(configDirectory.resolve(path));
     }
 
     /** Rules restrict /cmgr access for players without an exception. Paths are relative to config/. */
@@ -112,14 +124,15 @@ public final class ConfigManager {
     }
 
     static boolean protectedFromCommands(ConfigurationSection section) {
-        Path path = Path.of(section.getRoot(), section.getModId(), section.getFileName() + ".json");
+        Path path = Path.of(section.getRoot(), section.getModId(), section.getFileName() + ".json5");
+        Path legacy = ConfigurationJson.legacyPath(path);
         if (isProtected(path)) {
             return true;
         }
         // Rules can read their own configuration. Never run them under a registry or section lock.
         for (Predicate<Path> rule : PROTECTION_RULES) {
             try {
-                if (rule.test(path)) {
+                if (rule.test(path) || rule.test(legacy)) {
                     return true;
                 }
             } catch (Exception failure) {
@@ -165,6 +178,6 @@ public final class ConfigManager {
     }
 
     private static Path resolve(String modId, String fileName, String root) {
-        return configDirectory.resolve(root).resolve(modId).resolve(fileName + ".json");
+        return configDirectory.resolve(root).resolve(modId).resolve(fileName + ".json5");
     }
 }

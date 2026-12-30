@@ -64,10 +64,10 @@ public class ConfigBrowserTest {
         ConfigBrowser browser = new ConfigBrowser(catalog);
         assertEquals(3, browser.files.size());
         assertEquals("Дракон", browser.files.get(0).title);
-        assertEquals("config.json", browser.files.get(0).detail);
-        assertEquals("config.json  [second]", browser.files.get(1).detail);
-        assertEquals("phrase.json", browser.files.get(2).detail);
-        browser.filter(" PHRASE.json ");
+        assertEquals("config.json5", browser.files.get(0).detail);
+        assertEquals("config.json5  [second]", browser.files.get(1).detail);
+        assertEquals("phrase.json5", browser.files.get(2).detail);
+        browser.filter(" PHRASE.json5 ");
         assertEquals(1, browser.files.size());
         browser.filter("драк");
         assertEquals(3, browser.files.size());
@@ -79,7 +79,7 @@ public class ConfigBrowserTest {
     public void keepsRejectedDraftAndSwitchesBetweenFieldAndDocument() {
         ConfigEditor.Response file = new ConfigEditor.Response();
         file.address = "spark108.portal.config";
-        file.document = "{\"text\":\"Привет\", \"flag\":true, \"extra\":\"§a\"}";
+        file.document = "// Комментарий\n{text:'Привет', flag:true, \"extra\":\"§a\",}";
         file.choices = new LinkedHashMap<>();
         file.choices.put("text", Collections.emptyList());
         file.choices.put("flag", Arrays.asList(new JsonPrimitive(true), new JsonPrimitive(false)));
@@ -100,6 +100,7 @@ public class ConfigBrowserTest {
         browser.cancel();
         browser.edit(null);
         assertTrue(browser.raw);
+        assertTrue(browser.draft.contains("// Комментарий"));
         assertTrue(browser.draft.contains("\"extra\":\"\\u00a7a\""));
         assertFalse(browser.dirty());
     }

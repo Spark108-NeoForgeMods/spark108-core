@@ -79,7 +79,7 @@ final class ConfigCommand {
     private LiteralArgumentBuilder<CommandSourceStack> field(String action, String usage) {
         boolean set = action.equals("set");
         // word() excludes valid keys such as "цвет" and "ui:scale". Split only at the first space
-        // so quoted JSON, backslashes and spaces in the value reach the section unchanged.
+        // so quoted JSON5, backslashes and spaces in the value reach the section unchanged.
         String argumentName = set ? "address value" : "address";
         return literal(action)
                 .executes(context -> { throw commandError(usage); })
@@ -155,7 +155,7 @@ final class ConfigCommand {
         String partial = builder.getRemaining();
         for (JsonPrimitive choice : config.valueChoices(parts[3])) {
             String name = choice.getAsString();
-            String token = choice.isString() ? enumToken(name, partial.startsWith("\"")) : name;
+            String token = choice.isString() ? enumToken(name, partial) : name;
             if (startsWith(name, partial) || startsWith(token, partial)) {
                 builder.suggest(token);
             }
@@ -166,14 +166,17 @@ final class ConfigCommand {
         return name.regionMatches(true, 0, partial, 0, partial.length());
     }
 
-    private static String enumToken(String name, boolean quoted) {
-        if (!quoted && !name.isEmpty() && !name.startsWith("\"") && name.indexOf('\u00a7') < 0
+    private static String enumToken(String name, String partial) {
+        boolean singleQuoted = partial.startsWith("'");
+        if (!singleQuoted && !partial.startsWith("\"") && !name.isEmpty()
+                && !name.startsWith("\"") && !name.startsWith("'") && name.indexOf('\u00a7') < 0
                 && name.codePoints().noneMatch(character -> Character.isWhitespace(character) || Character.isISOControl(character))) {
             return name;
         }
         // Keep the entire value in one chat word and escape Minecraft's formatting marker.
-        return ConfigurationJson.GSON.toJson(name).replace(" ", "\\u0020")
+        String token = ConfigurationJson.GSON.toJson(name).replace(" ", "\\u0020")
                 .replace("\u00a7", "\\u00a7").replace("\u007f", "\\u007f");
+        return singleQuoted ? "'" + token.substring(1, token.length() - 1).replace("'", "\\'") + "'" : token;
     }
 
     private static int help(CommandSourceStack sender) {

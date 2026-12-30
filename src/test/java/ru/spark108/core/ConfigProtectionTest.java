@@ -1,5 +1,6 @@
 package ru.spark108.core;
 
+import com.google.gson.JsonArray;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import net.minecraft.commands.CommandSource;
@@ -35,8 +36,9 @@ class ConfigProtectionTest {
                 .add("tokenKey", "secretValue", "secretTitle", "secretDescription")
                 .add("secretFlag", true);
         ConfigManager.register(section, true);
-        Path relative = Path.of("private", "credentials", "account.json");
+        Path relative = Path.of("private", "credentials", "account.json5");
         assertTrue(ConfigManager.isProtected(relative));
+        assertTrue(ConfigManager.isProtected(Path.of("private", "credentials", "account.json")));
         assertTrue(ConfigManager.isProtected(Path.of("private", "dummy", "..", "credentials", "account.json")));
         assertFalse(ConfigManager.isProtected(Path.of("spark108", "credentials", "account.json")));
         assertThrows(IllegalArgumentException.class, () -> ConfigManager.isProtected(folder.resolve(relative)));
@@ -80,7 +82,7 @@ class ConfigProtectionTest {
         ConfigEditor.Response opened = ConfigEditor.decode(ConfigEditor.handle(true, read));
         assertEquals("Показывать", opened.labels.get("flag").title());
         assertEquals("Включает показ", opened.labels.get("flag").description());
-        assertFalse(opened.document.contains("Показывать"));
+        assertTrue(opened.document.contains("Показывать"));
         assertThrows(IllegalStateException.class, () -> section.describe("Поздно", ""));
         assertThrows(IllegalStateException.class, () -> section.add("extra", 42, "Нет", ""));
         deny.set(true);
@@ -102,15 +104,20 @@ class ConfigProtectionTest {
 
     @Test
     void nicknamesFromDiskOverrideFlagsAndRulesOnlyForMatchingPlayers() throws IOException {
-        Path relative = Path.of("spark108/core/protected.json");
+        Path relative = Path.of("spark108/core/protected.json5");
         Files.createDirectories(folder.resolve(relative).getParent());
         Files.write(folder.resolve(relative),
-                "{\"allowedNicknames\":[\"  Alice  \",\"Bob\",\" \",\"*\",42,true,null]}".getBytes(StandardCharsets.UTF_8));
+                "{allowedNicknames:['  Alice  ','Bob',' ','*',42,true,null,NaN,Infinity]}".getBytes(StandardCharsets.UTF_8));
         ConfigManager.registerProtectionConfig();
         ConfigurationSection access = ConfigManager.get("core", "protected");
+        JsonArray snapshot = access.get("allowedNicknames").getAsJsonArray();
+        int size = snapshot.size();
+        assertTrue(snapshot.get(size - 1).getAsJsonPrimitive().isNumber());
+        snapshot.add(snapshot.get(0));
+        assertEquals(size, access.get("allowedNicknames").getAsJsonArray().size());
         ConfigurationSection ruled = new ConfigurationSection("custom_rule").add("flag", true);
         ConfigManager.register(ruled);
-        Path ruledFile = Path.of("spark108/custom_rule/config.json");
+        Path ruledFile = Path.of("spark108/custom_rule/config.json5");
         ConfigManager.addProtectionRule(ruledFile::equals);
 
         assertTrue(ConfigManager.isProtected(relative));
@@ -118,7 +125,8 @@ class ConfigProtectionTest {
         for (ConfigurationSection section : new ConfigurationSection[]{access, ruled}) {
             assertFalse(ConfigManager.protectedFromCommands(section, "ALICE"));
             assertFalse(ConfigManager.protectedFromCommands(section, "bob"));
-            for (String nickname : new String[]{null, "", " ", "Ali", "Alice2", "Anyone", "42", "true", "null"}) {
+            for (String nickname : new String[]{null, "", " ", "Ali", "Alice2", "Anyone",
+                    "42", "true", "null", "NaN", "Infinity"}) {
                 assertTrue(ConfigManager.protectedFromCommands(section, nickname));
             }
         }

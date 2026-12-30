@@ -65,7 +65,7 @@ final class ConfigBrowser {
         names.forEach((id, name) -> {
             String[] path = id.split("\\.");
             String root = ConfigurationSection.DEFAULT_ROOT.equals(path[0]) ? "" : "  [" + path[0] + "]";
-            catalog.add(new Row(id, name, path[2] + ".json" + root, labels == null ? null : labels.get(id)));
+            catalog.add(new Row(id, name, path[2] + ".json5" + root, labels == null ? null : labels.get(id)));
         });
         catalog.sort(Comparator.comparing((Row row) -> row.title, String.CASE_INSENSITIVE_ORDER)
                 .thenComparing(row -> row.detail).thenComparing(row -> row.id));
@@ -185,6 +185,7 @@ final class ConfigBrowser {
         cancel();
         raw = name == null;
         if (raw) {
+            // Keep the original JSON5 text, including comments absent from values().
             initial = literal(file.document);
         } else {
             currentField = fields.stream().filter(row -> row.id.equals(name)).findFirst().orElseThrow();

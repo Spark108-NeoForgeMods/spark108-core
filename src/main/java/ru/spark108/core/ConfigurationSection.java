@@ -8,7 +8,8 @@ import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
-import java.nio.file.NoSuchFileException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
@@ -41,6 +42,7 @@ public final class ConfigurationSection {
     private final CopyOnWriteArrayList<Consumer<ConfigurationSection>> listeners = new CopyOnWriteArrayList<>();
     private Path file;
     private JsonObject values;
+    private Json5Comments comments = new Json5Comments();
     private long revision;
 
     public ConfigurationSection(String modId) {
@@ -69,7 +71,7 @@ public final class ConfigurationSection {
         return root;
     }
 
-    /** Optional GUI labels. These never change the section address, field keys or JSON on disk. */
+    /** Optional GUI labels. Also written as JSON5 comments without changing addresses or field keys. */
     public record Display(String title, String description) {
         public Display {
             title = Objects.requireNonNullElse(title, "").strip();
@@ -163,13 +165,34 @@ public final class ConfigurationSection {
     }
 
     synchronized void register(Path path) throws IOException {
-        values = load(path);
+        register(path, false);
+    }
+
+    synchronized void register(Path path, boolean protectedConfig) throws IOException {
+        boolean create = Files.notExists(path, LinkOption.NOFOLLOW_LINKS);
+        Path legacy = create && path.getFileName().toString().endsWith(".json5")
+                ? ConfigurationJson.legacyPath(path) : null;
+        boolean migrate = legacy != null && !Files.notExists(legacy, LinkOption.NOFOLLOW_LINKS);
+        Json5Reader reader = migrate ? ConfigurationJson.open(legacy)
+                : create ? new Json5Reader("{}") : ConfigurationJson.open(path);
+        JsonObject loaded = validated(reader);
+        if (create) {
+            ConfigurationJson.write(path, reader.comments.render(loaded, display, fieldDisplays), true);
+            if (migrate && protectedConfig) {
+                ConfigurationJson.archive(legacy);
+            }
+        }
+        values = loaded;
+        comments = reader.comments;
         file = path;
     }
 
     void reload() throws IOException {
         synchronized (this) {
-            values = load(file);
+            // A reload must not import a stale backup or recreate a missing access policy.
+            Json5Reader reader = ConfigurationJson.open(file);
+            values = validated(reader);
+            comments = reader.comments;
             revision++;
         }
         notifyListeners();
@@ -180,21 +203,25 @@ public final class ConfigurationSection {
     }
 
     synchronized String document() {
-        return ConfigurationJson.PRETTY_GSON.toJson(values);
+        return comments.render(values, display, fieldDisplays);
     }
 
     /** A null key edits the document. Never partially apply a multi-field edit. */
     void edit(long expectedRevision, String key, JsonElement value) throws IOException {
+        edit(expectedRevision, key, value, null);
+    }
+
+    void edit(long expectedRevision, String key, JsonElement value, Json5Comments input) throws IOException {
         synchronized (this) {
             if (revision != expectedRevision) {
                 throw new IllegalArgumentException("Настройки изменились. Откройте файл заново.");
             }
             if (key != null) {
                 validateEdit(key, value);
-                saveValue(key, value);
+                saveValue(key, value, input);
             } else {
                 if (!value.isJsonObject()) {
-                    throw new IllegalArgumentException("Нужен JSON-объект.");
+                    throw new IllegalArgumentException("Нужен объект JSON5.");
                 }
                 JsonObject updated = value.getAsJsonObject();
                 for (Map.Entry<String, JsonElement> entry : values.entrySet()) {
@@ -211,7 +238,7 @@ public final class ConfigurationSection {
                 if (values.entrySet().size() != updated.entrySet().size()) {
                     throw new IllegalArgumentException("Добавлять поля нельзя.");
                 }
-                save(updated);
+                save(updated, comments.edited(null, input));
             }
         }
         notifyListeners();
@@ -228,47 +255,46 @@ public final class ConfigurationSection {
     void set(String key, String input) throws IOException {
         synchronized (this) {
             Field field = requireField(key);
+            Json5Reader reader = new Json5Reader(input);
             JsonElement value;
             try {
-                value = field.isString() && !input.startsWith("\"")
-                        ? new JsonPrimitive(input) : ConfigurationJson.parse(input);
+                value = field.isString() && !input.startsWith("\"") && !input.startsWith("'")
+                        ? new JsonPrimitive(input) : reader.readField();
             } catch (IOException failure) {
-                throw new IllegalArgumentException("Invalid JSON for " + key + ".", failure);
+                throw new IllegalArgumentException("Invalid JSON5 for " + key + ".", failure);
             }
             field.validate(key, value);
-            saveValue(key, value);
+            saveValue(key, value, reader.comments);
         }
         notifyListeners();
     }
 
     void reset(String key) throws IOException {
         synchronized (this) {
-            saveValue(key, requireField(key).defaultValue);
+            saveValue(key, requireField(key).defaultValue, null);
         }
         notifyListeners();
     }
 
-    private void saveValue(String key, JsonElement value) throws IOException {
+    private void saveValue(String key, JsonElement value, Json5Comments input) throws IOException {
         JsonObject updated = values.deepCopy();
         updated.add(key, value);
-        save(updated);
+        save(updated, comments.edited(key, input));
     }
 
-    private void save(JsonObject updated) throws IOException {
-        ConfigurationJson.write(file, updated);
+    private void save(JsonObject updated, Json5Comments next) throws IOException {
+        String document = next.render(updated, display, fieldDisplays);
+        // Keep only comments belonging to surviving keys and array elements, as on reload.
+        Json5Reader written = new Json5Reader(document);
+        written.readObject();
+        ConfigurationJson.write(file, document, false);
+        comments = written.comments;
         values = updated;
         revision++;
     }
 
-    private JsonObject load(Path path) throws IOException {
-        JsonObject loaded;
-        boolean missing = false;
-        try {
-            loaded = ConfigurationJson.read(path);
-        } catch (NoSuchFileException missingFile) {
-            loaded = new JsonObject();
-            missing = true;
-        }
+    private JsonObject validated(Json5Reader reader) throws IOException {
+        JsonObject loaded = reader.readObject();
         for (Map.Entry<String, Field> entry : fields.entrySet()) {
             String key = entry.getKey();
             Field field = entry.getValue();
@@ -282,9 +308,6 @@ public final class ConfigurationSection {
                 loaded.add(key, field.defaultValue);
             }
         }
-        if (missing) {
-            ConfigurationJson.write(path, loaded);
-        }
         return loaded;
     }
 
@@ -296,9 +319,9 @@ public final class ConfigurationSection {
         return field;
     }
 
-    private String jsonValue(String key) {
+    private JsonElement jsonValue(String key) {
         Field field = requireField(key);
-        return GSON.toJson(values == null ? field.defaultValue : values.get(key));
+        return (values == null ? field.defaultValue : values.get(key)).deepCopy();
     }
 
     private void notifyListeners() {
