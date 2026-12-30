@@ -22,8 +22,9 @@ public record ConfigPacket(String text) implements CustomPacketPayload {
     static void register(RegisterPayloadHandlersEvent event) {
         event.registrar("1").optional().playBidirectional(TYPE, CODEC, (packet, context) -> {
             if (context.flow().isServerbound()) {
-                boolean allowed = context.player().hasPermissions(Commands.LEVEL_GAMEMASTERS);
-                context.reply(new ConfigPacket(ConfigEditor.handle(allowed, packet.text)));
+                var player = context.player();
+                boolean allowed = player.hasPermissions(Commands.LEVEL_GAMEMASTERS);
+                context.reply(new ConfigPacket(ConfigEditor.handle(allowed, packet.text, player.getGameProfile().getName())));
             } else {
                 ConfigScreen.receive(ConfigEditor.decode(packet.text));
             }
@@ -34,7 +35,8 @@ public record ConfigPacket(String text) implements CustomPacketPayload {
         if (!player.connection.hasChannel(TYPE)) {
             return false;
         }
-        PacketDistributor.sendToPlayer(player, new ConfigPacket(ConfigEditor.catalog(ConfigPacket::modName)));
+        String catalog = ConfigEditor.catalog(ConfigPacket::modName, player.getGameProfile().getName());
+        PacketDistributor.sendToPlayer(player, new ConfigPacket(catalog));
         return true;
     }
 

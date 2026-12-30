@@ -13,6 +13,8 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.neoforge.common.util.FakePlayer;
 
 import java.io.IOException;
 import java.util.Arrays;
@@ -54,7 +56,11 @@ final class ConfigCommand {
                 .requires(source -> source.hasPermission(Commands.LEVEL_GAMEMASTERS))
                 .executes(context -> help(context.getSource()))
                 .then(literal("gui").executes(context -> {
-                    if (!ConfigPacket.open(context.getSource().getPlayerOrException())) {
+                    CommandSourceStack sender = context.getSource();
+                    if (nickname(sender) == null) {
+                        throw commandError("Редактор может открыть только сам игрок.");
+                    }
+                    if (!ConfigPacket.open(sender.getPlayerOrException())) {
                         throw commandError("Для редактора нужен Spark108-Core с поддержкой GUI на клиенте.");
                     }
                     return 1;
@@ -65,7 +71,7 @@ final class ConfigCommand {
                 .then(literal("list")
                         .executes(context -> list(context.getSource(), ""))
                         .then(argument("path", word())
-                                .suggests((context, builder) -> suggest(builder, false, false))
+                                .suggests((context, builder) -> suggest(builder, false, false, nickname(context.getSource())))
                                 .executes(context -> list(context.getSource(), getString(context, "path")))))
                 .then(literal("reload").executes(context -> reload(context.getSource()))));
     }
@@ -78,20 +84,30 @@ final class ConfigCommand {
         return literal(action)
                 .executes(context -> { throw commandError(usage); })
                 .then(argument(argumentName, greedyString())
-                        .suggests((context, builder) -> suggest(builder, true, set))
+                        .suggests((context, builder) -> suggest(builder, true, set, nickname(context.getSource())))
                         .executes(context -> fieldCommand(context.getSource(), action, usage,
                                 getString(context, argumentName))));
     }
 
-    private static CompletableFuture<Suggestions> suggest(SuggestionsBuilder builder, boolean includeKeys, boolean set) {
+    private static String nickname(CommandSourceStack sender) {
+        // A command stack may have a different entity (/execute as) or elevated permissions.
+        if (!(sender.source instanceof ServerPlayer player) || player != sender.getEntity()
+                || player instanceof FakePlayer || !player.hasPermissions(Commands.LEVEL_GAMEMASTERS)) {
+            return null;
+        }
+        return player.getGameProfile().getName();
+    }
+
+    private static CompletableFuture<Suggestions> suggest(SuggestionsBuilder builder, boolean includeKeys,
+                                                          boolean set, String nickname) {
         String input = builder.getRemaining();
         int separator = input.indexOf(' ');
         try {
             if (separator < 0) {
-                completeAddress(builder, input, includeKeys);
+                completeAddress(builder, input, includeKeys, nickname);
             } else if (set) {
                 builder = builder.createOffset(builder.getStart() + separator + 1);
-                completeValue(builder, input.substring(0, separator));
+                completeValue(builder, input.substring(0, separator), nickname);
             }
         } catch (IllegalArgumentException invalidAddress) {
             // An incomplete path is normal while typing.
@@ -99,7 +115,7 @@ final class ConfigCommand {
         return builder.buildFuture();
     }
 
-    private static void completeAddress(SuggestionsBuilder builder, String input, boolean includeKeys) {
+    private static void completeAddress(SuggestionsBuilder builder, String input, boolean includeKeys, String nickname) {
         String[] parts = input.split("\\.", 4);
         int level = parts.length - 1;
         Set<String> candidates;
@@ -108,7 +124,7 @@ final class ConfigCommand {
                 return;
             }
             ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-            if (config == null || ConfigManager.protectedFromCommands(config)) {
+            if (config == null || ConfigManager.protectedFromCommands(config, nickname)) {
                 return;
             }
             candidates = config.getKeys();
@@ -119,7 +135,7 @@ final class ConfigCommand {
         String prefix = input.substring(0, input.length() - partial.length());
         for (String candidate : candidates) {
             if (startsWith(candidate, partial)) {
-                if (level == 2 && includeKeys && protectedFile(parts, candidate)) {
+                if (level == 2 && includeKeys && protectedFile(parts, candidate, nickname)) {
                     continue;
                 }
                 builder.suggest(prefix + candidate);
@@ -127,13 +143,13 @@ final class ConfigCommand {
         }
     }
 
-    private static void completeValue(SuggestionsBuilder builder, String address) {
+    private static void completeValue(SuggestionsBuilder builder, String address, String nickname) {
         String[] parts = address.split("\\.", 4);
         if (parts.length != 4 || parts[3].isEmpty()) {
             return;
         }
         ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-        if (config == null || ConfigManager.protectedFromCommands(config)) {
+        if (config == null || ConfigManager.protectedFromCommands(config, nickname)) {
             return;
         }
         String partial = builder.getRemaining();
@@ -212,7 +228,7 @@ final class ConfigCommand {
     }
 
     private void requireAccess(CommandSourceStack sender, ConfigurationSection section) throws CommandSyntaxException {
-        if (ConfigManager.protectedFromCommands(section)) {
+        if (ConfigManager.protectedFromCommands(section, nickname(sender))) {
             pendingResets.remove(sender.source);
             throw commandError(ConfigEditor.PROTECTED);
         }
@@ -235,11 +251,12 @@ final class ConfigCommand {
         if (address.length > 3) {
             throw commandError(LIST_USAGE);
         }
+        String nickname = nickname(sender);
         Set<String> entries;
         try {
             if (address.length == 3) {
                 ConfigurationSection section = section(address);
-                if (ConfigManager.protectedFromCommands(section)) {
+                if (ConfigManager.protectedFromCommands(section, nickname)) {
                     send(sender, colored(path, AQUA), colored(" — " + ConfigEditor.PROTECTED, YELLOW));
                     return 0;
                 }
@@ -257,16 +274,16 @@ final class ConfigCommand {
         send(sender, colored(LIST_LABELS[address.length], AQUA),
                 colored(" (" + entries.size() + ")" + scope, GRAY));
         for (String entry : entries) {
-            boolean locked = address.length == 2 && protectedFile(address, entry);
+            boolean locked = address.length == 2 && protectedFile(address, entry, nickname);
             sender.sendSuccess(() -> colored("  - ", GRAY).append(colored(entry, WHITE))
                     .append(colored(locked ? " — " + ConfigEditor.PROTECTED : "", YELLOW)), false);
         }
         return entries.size();
     }
 
-    private static boolean protectedFile(String[] address, String file) {
+    private static boolean protectedFile(String[] address, String file, String nickname) {
         ConfigurationSection section = ConfigManager.get(address[1], file, address[0]);
-        return section != null && ConfigManager.protectedFromCommands(section);
+        return section != null && ConfigManager.protectedFromCommands(section, nickname);
     }
 
     private static ConfigurationSection section(String[] address) throws CommandSyntaxException {
@@ -278,11 +295,12 @@ final class ConfigCommand {
     }
 
     private static int reload(CommandSourceStack sender) {
+        String nickname = nickname(sender);
         int reloaded = 0;
         int failed = 0;
         int skipped = 0;
         for (ConfigurationSection section : ConfigManager.registeredSections()) {
-            if (ConfigManager.protectedFromCommands(section)) {
+            if (ConfigManager.protectedFromCommands(section, nickname)) {
                 skipped++;
                 continue;
             }

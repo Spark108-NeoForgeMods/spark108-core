@@ -26,6 +26,7 @@ public final class Spark108Core {
         settings.addChangeListener(Spark108Core::applySettings);
         ConfigManager.register(settings);
         applySettings(settings);
+        ConfigManager.registerProtectionConfig();
 
         modBus.addListener(Spark108Core::registerPayloads);
         NeoForge.EVENT_BUS.register(SELECTIONS);
