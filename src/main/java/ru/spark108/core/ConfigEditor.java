@@ -69,6 +69,10 @@ public final class ConfigEditor {
     }
 
     static String catalog(Function<String, String> modName) {
+        return catalog(modName, null);
+    }
+
+    static String catalog(Function<String, String> modName, String nickname) {
         Response result = new Response();
         result.files = new LinkedHashMap<>();
         result.protectedFiles = new LinkedHashSet<>();
@@ -78,7 +82,7 @@ public final class ConfigEditor {
             if (section.display() != null) {
                 result.labels.put(section.address(), section.display());
             }
-            if (ConfigManager.protectedFromCommands(section)) {
+            if (ConfigManager.protectedFromCommands(section, nickname)) {
                 result.protectedFiles.add(section.address());
             }
         }
@@ -86,6 +90,10 @@ public final class ConfigEditor {
     }
 
     static String handle(boolean allowed, String message) {
+        return handle(allowed, message, null);
+    }
+
+    static String handle(boolean allowed, String message, String nickname) {
         if (!allowed) {
             return error("Нет прав на управление настройками.");
         }
@@ -107,7 +115,7 @@ public final class ConfigEditor {
         if (section == null) {
             return error("Файл не зарегистрирован.");
         }
-        if (ConfigManager.protectedFromCommands(section)) {
+        if (ConfigManager.protectedFromCommands(section, nickname)) {
             return denied(section);
         }
         if (request.json != null) {
@@ -124,7 +132,7 @@ public final class ConfigEditor {
             } catch (IOException failure) {
                 return error("Сервер не смог записать файл.");
             }
-            if (ConfigManager.protectedFromCommands(section)) {
+            if (ConfigManager.protectedFromCommands(section, nickname)) {
                 return denied(section);
             }
         }

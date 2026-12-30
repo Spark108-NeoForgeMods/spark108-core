@@ -116,6 +116,78 @@ public class ConfigProtectionTest {
         assertDenied(section, "locked", "false");
     }
 
+    @Test
+    public void nicknamesFromDiskOverrideFlagsAndRulesOnlyForMatchingPlayers() throws IOException {
+        Path relative = Paths.get("spark108/core/protected.json");
+        Files.createDirectories(config.resolve(relative).getParent());
+        Files.write(config.resolve(relative),
+                "{\"allowedNicknames\":[\"  Alice  \",\"Bob\",\" \",\"*\",42,true,null]}".getBytes(StandardCharsets.UTF_8));
+        ConfigManager.registerProtectionConfig();
+        ConfigurationSection access = ConfigManager.get("core", "protected");
+        ConfigurationSection ruled = new ConfigurationSection("custom_rule").add("flag", true);
+        ConfigManager.register(ruled);
+        Path ruledFile = Paths.get("spark108/custom_rule/config.json");
+        ConfigManager.addProtectionRule(ruledFile::equals);
+
+        assertTrue(ConfigManager.isProtected(relative));
+        assertFalse(ConfigManager.isProtected(ruledFile));
+        for (ConfigurationSection section : new ConfigurationSection[]{access, ruled}) {
+            assertFalse(ConfigManager.protectedFromCommands(section, "ALICE"));
+            assertFalse(ConfigManager.protectedFromCommands(section, "bob"));
+            for (String nickname : new String[]{null, "", " ", "Ali", "Alice2", "Anyone", "42", "true", "null"}) {
+                assertTrue(ConfigManager.protectedFromCommands(section, nickname));
+            }
+        }
+        ConfigEditor.Response guest = ConfigEditor.decode(ConfigEditor.catalog(id -> id, "Alice2"));
+        assertTrue(guest.protectedFiles.contains(access.address()));
+        assertTrue(guest.protectedFiles.contains(ruled.address()));
+        ConfigEditor.Response owner = ConfigEditor.decode(ConfigEditor.catalog(id -> id, "Alice"));
+        assertTrue(owner.files.containsKey(access.address()));
+        assertTrue(owner.files.containsKey(ruled.address()));
+        assertTrue(owner.protectedFiles.isEmpty());
+        access.reset("allowedNicknames");
+        assertTrue(ConfigManager.protectedFromCommands(ruled, "Alice"));
+        Files.write(config.resolve(relative), "{\"allowedNicknames\":[\"Carol\"]}".getBytes(StandardCharsets.UTF_8));
+        access.reload();
+        assertFalse(ConfigManager.protectedFromCommands(ruled, "Carol"));
+        assertTrue(ConfigManager.protectedFromCommands(ruled, "Alice"));
+    }
+
+    @Test
+    public void editorRequiresServerIdentityAndCommandPermissionAndRechecksOnRevocation() throws IOException {
+        ConfigManager.registerProtectionConfig();
+        ConfigurationSection access = ConfigManager.get("core", "protected");
+        assertEquals(0, access.get("allowedNicknames").getAsJsonArray().size());
+        assertTrue(ConfigManager.protectedFromCommands(access, "Alice"));
+        String grant = ConfigEditor.request(access.address(), access.revision(), "allowedNicknames", "[\"Alice\"]");
+        assertEquals(ConfigEditor.PROTECTED, ConfigEditor.decode(ConfigEditor.handle(true, grant, "Alice")).error);
+        access.set("allowedNicknames", "[\"Alice\"]");
+        ConfigurationSection vault = new ConfigurationSection("vault").add("tokenKey", "secretValue");
+        ConfigManager.register(vault, true);
+        String read = ConfigEditor.request(vault.address(), -1, null, null);
+        String write = ConfigEditor.request(vault.address(), vault.revision(), "tokenKey", "\"changed\"");
+        String forged = "{\"nickname\":\"Alice\"," + write.substring(1);
+        assertEquals(ConfigEditor.PROTECTED, ConfigEditor.decode(ConfigEditor.handle(true, forged, "Bob")).error);
+        assertNull(ConfigEditor.decode(ConfigEditor.handle(false, read, "Alice")).document);
+        assertNotNull(ConfigEditor.decode(ConfigEditor.handle(false, write, "Alice")).error);
+        assertEquals("secretValue", vault.get("tokenKey", String.class));
+
+        ConfigEditor.Response opened = ConfigEditor.decode(ConfigEditor.handle(true, read, "Alice"));
+        assertEquals("secretValue", opened.values().get("tokenKey").getAsString());
+        assertNull(ConfigEditor.decode(ConfigEditor.handle(true, write, "Alice")).error);
+        assertEquals("changed", vault.get("tokenKey", String.class));
+        String pending = ConfigEditor.request(vault.address(), vault.revision(), "tokenKey", "\"stale\"");
+        String transfer = ConfigEditor.request(access.address(), access.revision(), null,
+                "{\"allowedNicknames\":[\"Bob\"]}");
+        ConfigEditor.Response revoked = ConfigEditor.decode(ConfigEditor.handle(true, transfer, "Alice"));
+        assertEquals(ConfigEditor.PROTECTED, revoked.error);
+        assertNull(revoked.document);
+        assertEquals(ConfigEditor.PROTECTED, ConfigEditor.decode(ConfigEditor.handle(true, pending, "Alice")).error);
+        assertNull(ConfigEditor.decode(ConfigEditor.handle(true, read, "Alice")).document);
+        assertEquals("changed", ConfigEditor.decode(ConfigEditor.handle(true, read, "Bob"))
+                .values().get("tokenKey").getAsString());
+    }
+
     private static void assertDenied(ConfigurationSection section, String key, String json) {
         String request = ConfigEditor.request(section.address(), section.revision(), key, json);
         String response = ConfigEditor.handle(true, request);
@@ -131,6 +203,8 @@ public class ConfigProtectionTest {
 
     @Test
     public void commandsHideKeysChoicesAndDefaultsAndSkipProtectedReloads() throws IOException {
+        ConfigManager.registerProtectionConfig();
+        ConfigManager.get("core", "protected").set("allowedNicknames", "[\"test\"]");
         ConfigurationSection hidden = new ConfigurationSection("commands", "hidden")
                 .add("secretFlag", true).add("privateKey", "secretDefault");
         ConfigurationSection visible = new ConfigurationSection("commands").add("visible", true);

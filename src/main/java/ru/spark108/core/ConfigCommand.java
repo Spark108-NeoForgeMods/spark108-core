@@ -10,6 +10,7 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.ChatStyle;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.IChatComponent;
+import net.minecraftforge.common.util.FakePlayer;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -58,6 +59,11 @@ final class ConfigCommand extends CommandBase {
         return LEVEL;
     }
 
+    private static String nickname(ICommandSender sender) {
+        return sender instanceof EntityPlayerMP && !(sender instanceof FakePlayer)
+                ? ((EntityPlayerMP) sender).getGameProfile().getName() : null;
+    }
+
     @Override
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (!canCommandSenderUseCommand(sender)) {
@@ -67,7 +73,7 @@ final class ConfigCommand extends CommandBase {
             return matchingCompletions(args[0], "", SUBCOMMANDS);
         }
         if (args.length == 3 && args[0].equals("set")) {
-            return completeValue(args[1], args[2]);
+            return completeValue(args[1], args[2], nickname(sender));
         }
         if (args.length != 2) {
             return Collections.emptyList();
@@ -76,15 +82,15 @@ final class ConfigCommand extends CommandBase {
             case "get":
             case "set":
             case "reset":
-                return completeAddress(args[1], true);
+                return completeAddress(args[1], true, nickname(sender));
             case "list":
-                return completeAddress(args[1], false);
+                return completeAddress(args[1], false, nickname(sender));
             default:
                 return Collections.emptyList();
         }
     }
 
-    private List<String> completeAddress(String input, boolean includeKeys) {
+    private List<String> completeAddress(String input, boolean includeKeys, String nickname) {
         String[] parts = input.split("\\.", 4);
         int level = parts.length - 1;
         try {
@@ -94,12 +100,12 @@ final class ConfigCommand extends CommandBase {
                     return Collections.emptyList();
                 }
                 ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-                candidates = config == null || ConfigManager.protectedFromCommands(config)
+                candidates = config == null || ConfigManager.protectedFromCommands(config, nickname)
                         ? Collections.emptySet() : config.getKeys();
             } else {
                 candidates = ConfigManager.list(Arrays.copyOf(parts, level));
                 if (level == 2 && includeKeys) {
-                    candidates.removeIf(file -> protectedFile(parts, file));
+                    candidates.removeIf(file -> protectedFile(parts, file, nickname));
                 }
             }
             String partial = parts[level];
@@ -121,14 +127,14 @@ final class ConfigCommand extends CommandBase {
         return matches;
     }
 
-    private List<String> completeValue(String address, String partial) {
+    private List<String> completeValue(String address, String partial, String nickname) {
         String[] parts = address.split("\\.", 4);
         if (parts.length != 4 || parts[3].isEmpty()) {
             return Collections.emptyList();
         }
         try {
             ConfigurationSection config = ConfigManager.get(parts[1], parts[2], parts[0]);
-            if (config == null || ConfigManager.protectedFromCommands(config)) {
+            if (config == null || ConfigManager.protectedFromCommands(config, nickname)) {
                 return Collections.emptyList();
             }
             List<String> matches = new ArrayList<>();
@@ -170,7 +176,7 @@ final class ConfigCommand extends CommandBase {
                     if (args.length != 1) {
                         throw new WrongUsageException(GUI_USAGE);
                     }
-                    if (!(sender instanceof EntityPlayerMP)) {
+                    if (nickname(sender) == null) {
                         throw commandError("Редактор может открыть только игрок.");
                     }
                     if (!ConfigPacket.open((EntityPlayerMP) sender)) {
@@ -240,7 +246,7 @@ final class ConfigCommand extends CommandBase {
     }
 
     private void requireAccess(ICommandSender sender, ConfigurationSection section) {
-        if (ConfigManager.protectedFromCommands(section)) {
+        if (ConfigManager.protectedFromCommands(section, nickname(sender))) {
             synchronized (pendingResets) {
                 pendingResets.remove(sender);
             }
@@ -270,10 +276,11 @@ final class ConfigCommand extends CommandBase {
         if (address.length > 3) {
             throw new WrongUsageException(LIST_USAGE);
         }
+        String nickname = nickname(sender);
         Set<String> entries;
         if (address.length == 3) {
             ConfigurationSection section = section(address);
-            if (ConfigManager.protectedFromCommands(section)) {
+            if (ConfigManager.protectedFromCommands(section, nickname)) {
                 send(sender, colored(section.address(), AQUA), colored(" — " + ConfigEditor.PROTECTED, YELLOW));
                 return;
             }
@@ -288,15 +295,15 @@ final class ConfigCommand extends CommandBase {
         send(sender, colored(LIST_LABELS[address.length], AQUA),
                 colored(" (" + entries.size() + ")" + scope, GRAY));
         for (String entry : entries) {
-            boolean locked = address.length == 2 && protectedFile(address, entry);
+            boolean locked = address.length == 2 && protectedFile(address, entry, nickname);
             sender.addChatMessage(colored("  - ", GRAY).appendSibling(colored(entry, WHITE))
                     .appendSibling(colored(locked ? " — " + ConfigEditor.PROTECTED : "", YELLOW)));
         }
     }
 
-    private static boolean protectedFile(String[] address, String file) {
+    private static boolean protectedFile(String[] address, String file, String nickname) {
         ConfigurationSection section = ConfigManager.get(address[1], file, address[0]);
-        return section != null && ConfigManager.protectedFromCommands(section);
+        return section != null && ConfigManager.protectedFromCommands(section, nickname);
     }
 
     private ConfigurationSection section(String[] address) {
@@ -308,11 +315,12 @@ final class ConfigCommand extends CommandBase {
     }
 
     private void reload(ICommandSender sender) {
+        String nickname = nickname(sender);
         int reloaded = 0;
         int failed = 0;
         int skipped = 0;
         for (ConfigurationSection section : ConfigManager.registeredSections()) {
-            if (ConfigManager.protectedFromCommands(section)) {
+            if (ConfigManager.protectedFromCommands(section, nickname)) {
                 skipped++;
                 continue;
             }

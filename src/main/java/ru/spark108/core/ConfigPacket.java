@@ -45,7 +45,8 @@ public final class ConfigPacket implements IMessage {
         if (!connection.isLocalChannel() && !CLIENTS.contains(connection)) {
             return false;
         }
-        network.sendTo(new ConfigPacket(ConfigEditor.catalog(ConfigPacket::modName)), player);
+        String catalog = ConfigEditor.catalog(ConfigPacket::modName, player.getGameProfile().getName());
+        network.sendTo(new ConfigPacket(catalog), player);
         return true;
     }
 
@@ -76,7 +77,7 @@ public final class ConfigPacket implements IMessage {
             if (context.side.isServer()) {
                 EntityPlayerMP player = context.getServerHandler().playerEntity;
                 boolean allowed = player.canCommandSenderUseCommand(ConfigCommand.LEVEL, "cmgr");
-                return new ConfigPacket(ConfigEditor.handle(allowed, packet.text));
+                return new ConfigPacket(ConfigEditor.handle(allowed, packet.text, player.getGameProfile().getName()));
             }
             Spark108Core.proxy.receiveConfig(ConfigEditor.decode(packet.text));
             return null;

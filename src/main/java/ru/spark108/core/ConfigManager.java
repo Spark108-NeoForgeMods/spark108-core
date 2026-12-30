@@ -1,14 +1,19 @@
 package ru.spark108.core;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -17,10 +22,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 public final class ConfigManager {
+    private static final String ALLOWED_NICKNAMES = "allowedNicknames";
     private static final Map<Path, ConfigurationSection> SECTIONS = new LinkedHashMap<>();
     private static final Set<Path> PROTECTED = new HashSet<>();
     private static final List<Predicate<Path>> PROTECTION_RULES = new CopyOnWriteArrayList<>();
     private static Path configDirectory;
+    private static volatile Set<String> allowedNicknames = Collections.emptySet();
 
     private ConfigManager() {
     }
@@ -30,7 +37,33 @@ public final class ConfigManager {
         if (!next.equals(configDirectory)) {
             SECTIONS.clear();
             PROTECTED.clear();
+            allowedNicknames = Collections.emptySet();
             configDirectory = next;
+        }
+    }
+
+    static void registerProtectionConfig() {
+        ConfigurationSection protection = new ConfigurationSection("core", "protected")
+                .describe("Spark108-Core", "Доступ к защищённым конфигурациям через /cmgr.")
+                .add(ALLOWED_NICKNAMES, new JsonArray(), "Разрешённые никнеймы",
+                        "Игроки с правами /cmgr, которым доступны все защищённые файлы, включая этот.");
+        protection.addChangeListener(ConfigManager::updateAllowedNicknames);
+        register(protection, true);
+        updateAllowedNicknames(protection);
+    }
+
+    private static void updateAllowedNicknames(ConfigurationSection protection) {
+        synchronized (protection) {
+            Set<String> names = new HashSet<>();
+            for (JsonElement entry : protection.get(ALLOWED_NICKNAMES).getAsJsonArray()) {
+                if (entry.isJsonPrimitive() && entry.getAsJsonPrimitive().isString()) {
+                    String name = entry.getAsString().trim();
+                    if (!name.isEmpty()) {
+                        names.add(name.toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+            allowedNicknames = Collections.unmodifiableSet(names);
         }
     }
 
@@ -39,7 +72,7 @@ public final class ConfigManager {
         register(section, false);
     }
 
-    /** Protected files remain accessible to mods but cannot be opened or changed via /cmgr. */
+    /** Protected files remain accessible to mods. Only listed players with /cmgr permission can edit them. */
     public static synchronized void register(ConfigurationSection section, boolean protectedConfig) {
         Objects.requireNonNull(section, "section");
         if (configDirectory == null) {
@@ -69,9 +102,15 @@ public final class ConfigManager {
         return configDirectory != null && PROTECTED.contains(configDirectory.resolve(path));
     }
 
-    /** A rule returning true denies /cmgr access. It receives the file path relative to config/. */
+    /** Rules restrict /cmgr access for players without an exception. Paths are relative to config/. */
     public static void addProtectionRule(Predicate<Path> rule) {
         PROTECTION_RULES.add(Objects.requireNonNull(rule, "rule"));
+    }
+
+    /** Use only the server-side profile name of the command sender, or null for non-player sources. */
+    static boolean protectedFromCommands(ConfigurationSection section, String nickname) {
+        return (nickname == null || !allowedNicknames.contains(nickname.toLowerCase(Locale.ROOT)))
+                && protectedFromCommands(section);
     }
 
     static boolean protectedFromCommands(ConfigurationSection section) {
