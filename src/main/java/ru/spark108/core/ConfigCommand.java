@@ -140,7 +140,7 @@ final class ConfigCommand extends CommandBase {
             List<String> matches = new ArrayList<>();
             for (JsonPrimitive choice : config.valueChoices(parts[3])) {
                 String name = choice.getAsString();
-                String token = choice.isString() ? enumToken(name, partial.startsWith("\"")) : name;
+                String token = choice.isString() ? enumToken(name, partial) : name;
                 if (doesStringStartWith(partial, name) || doesStringStartWith(partial, token)) {
                     matches.add(token);
                 }
@@ -151,14 +151,17 @@ final class ConfigCommand extends CommandBase {
         }
     }
 
-    private String enumToken(String name, boolean quoted) {
-        if (!quoted && !name.isEmpty() && !name.startsWith("\"") && name.indexOf('\u00a7') < 0
+    private String enumToken(String name, String partial) {
+        boolean singleQuoted = partial.startsWith("'");
+        if (!singleQuoted && !partial.startsWith("\"") && !name.isEmpty()
+                && !name.startsWith("\"") && !name.startsWith("'") && name.indexOf('\u00a7') < 0
                 && name.codePoints().noneMatch(character -> Character.isWhitespace(character) || Character.isISOControl(character))) {
             return name;
         }
         // Keep the entire value in one chat word and escape Minecraft's formatting marker.
-        return ConfigurationJson.GSON.toJson(name).replace(" ", "\\u0020")
+        String token = ConfigurationJson.GSON.toJson(name).replace(" ", "\\u0020")
                 .replace("\u00a7", "\\u00a7").replace("\u007f", "\\u007f");
+        return singleQuoted ? "'" + token.substring(1, token.length() - 1).replace("'", "\\'") + "'" : token;
     }
 
     @Override

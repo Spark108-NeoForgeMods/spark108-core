@@ -224,7 +224,7 @@ public class StackIntegerTest {
     @Test
     public void configurationReloadsLargeValuesAndRejectsFractionalEdits() throws IOException {
         Path directory = Files.createTempDirectory("stack-integer");
-        Path path = directory.resolve("storage.json");
+        Path path = directory.resolve("storage.json5");
         try {
             ConfigurationSection section = new ConfigurationSection("storage").add("capacity", new StackInteger());
             section.register(path);

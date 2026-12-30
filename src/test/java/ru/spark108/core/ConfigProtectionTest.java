@@ -1,5 +1,6 @@
 package ru.spark108.core;
 
+import com.google.gson.JsonArray;
 import net.minecraft.command.CommandException;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.util.ChatComponentText;
@@ -39,8 +40,9 @@ public class ConfigProtectionTest {
                 .add("tokenKey", "secretValue", "secretTitle", "secretHelp")
                 .add("secretFlag", true);
         ConfigManager.register(section, true);
-        Path relative = Paths.get("private/login/credentials.json");
+        Path relative = Paths.get("private/login/credentials.json5");
         assertTrue(ConfigManager.isProtected(relative));
+        assertTrue(ConfigManager.isProtected(Paths.get("private/login/credentials.json")));
         assertTrue(ConfigManager.isProtected(Paths.get("private/test/../login/credentials.json")));
         assertFalse(ConfigManager.isProtected(Paths.get("spark108/login/credentials.json")));
         assertThrows(IllegalArgumentException.class, () -> ConfigManager.isProtected(config.resolve(relative)));
@@ -83,7 +85,7 @@ public class ConfigProtectionTest {
         ConfigEditor.Response opened = ConfigEditor.decode(ConfigEditor.handle(true, read));
         assertEquals("Показывать", opened.labels.get("flag").title());
         assertEquals("Включает показ", opened.labels.get("flag").description());
-        assertFalse(opened.document.contains("Показывать"));
+        assertTrue(opened.document.contains("Показывать"));
         assertEquals("Отображение", section.display().title());
         assertEquals("", section.display().description());
         assertThrows(IllegalStateException.class, () -> section.describe("Поздно", ""));
@@ -118,15 +120,20 @@ public class ConfigProtectionTest {
 
     @Test
     public void nicknamesFromDiskOverrideFlagsAndRulesOnlyForMatchingPlayers() throws IOException {
-        Path relative = Paths.get("spark108/core/protected.json");
+        Path relative = Paths.get("spark108/core/protected.json5");
         Files.createDirectories(config.resolve(relative).getParent());
         Files.write(config.resolve(relative),
-                "{\"allowedNicknames\":[\"  Alice  \",\"Bob\",\" \",\"*\",42,true,null]}".getBytes(StandardCharsets.UTF_8));
+                "{allowedNicknames:['  Alice  ','Bob',' ','*',42,true,null,NaN,Infinity]}".getBytes(StandardCharsets.UTF_8));
         ConfigManager.registerProtectionConfig();
         ConfigurationSection access = ConfigManager.get("core", "protected");
+        JsonArray snapshot = access.get("allowedNicknames").getAsJsonArray();
+        int size = snapshot.size();
+        assertTrue(snapshot.get(size - 1).getAsJsonPrimitive().isNumber());
+        snapshot.add(snapshot.get(0));
+        assertEquals(size, access.get("allowedNicknames").getAsJsonArray().size());
         ConfigurationSection ruled = new ConfigurationSection("custom_rule").add("flag", true);
         ConfigManager.register(ruled);
-        Path ruledFile = Paths.get("spark108/custom_rule/config.json");
+        Path ruledFile = Paths.get("spark108/custom_rule/config.json5");
         ConfigManager.addProtectionRule(ruledFile::equals);
 
         assertTrue(ConfigManager.isProtected(relative));
@@ -134,7 +141,8 @@ public class ConfigProtectionTest {
         for (ConfigurationSection section : new ConfigurationSection[]{access, ruled}) {
             assertFalse(ConfigManager.protectedFromCommands(section, "ALICE"));
             assertFalse(ConfigManager.protectedFromCommands(section, "bob"));
-            for (String nickname : new String[]{null, "", " ", "Ali", "Alice2", "Anyone", "42", "true", "null"}) {
+            for (String nickname : new String[]{null, "", " ", "Ali", "Alice2", "Anyone",
+                    "42", "true", "null", "NaN", "Infinity"}) {
                 assertTrue(ConfigManager.protectedFromCommands(section, nickname));
             }
         }
@@ -237,8 +245,8 @@ public class ConfigProtectionTest {
         assertFalse(op.output.toString().contains("secret"));
         assertFalse(op.output.toString().contains("privateKey"));
 
-        Files.write(config.resolve("spark108/commands/hidden.json"), "{\"secretFlag\":false}".getBytes(StandardCharsets.UTF_8));
-        Files.write(config.resolve("spark108/commands/config.json"), "{\"visible\":false}".getBytes(StandardCharsets.UTF_8));
+        Files.write(config.resolve("spark108/commands/hidden.json5"), "{secretFlag:false}".getBytes(StandardCharsets.UTF_8));
+        Files.write(config.resolve("spark108/commands/config.json5"), "{visible:false}".getBytes(StandardCharsets.UTF_8));
         command.processCommand(op, new String[]{"reload"});
         assertEquals(0, hidden.revision());
         assertTrue(hidden.get("secretFlag", Boolean.class));

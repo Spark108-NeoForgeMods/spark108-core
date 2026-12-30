@@ -70,7 +70,7 @@ public final class ConfigScreen extends GuiScreen {
         fields.place(6, 51, leftWidth, height - 95);
         int half = (leftWidth - 4) / 2;
         settings = button(6, 26, half, "Настройки", this::cancel);
-        document = button(10 + half, 26, half, "Файл JSON", () -> edit(null));
+        document = button(10 + half, 26, half, "Файл JSON5", () -> edit(null));
         choice = button(6, 56, leftWidth, "", () -> {
             browser.cycle();
             updateButtons();
@@ -230,7 +230,7 @@ public final class ConfigScreen extends GuiScreen {
     }
 
     private static String path(String address) {
-        return "config/" + address.replace('.', '/') + ".json";
+        return "config/" + address.replace('.', '/') + ".json5";
     }
 
     private String fit(String text, int limit) {
