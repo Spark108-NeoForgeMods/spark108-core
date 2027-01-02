@@ -44,6 +44,7 @@ public final class ConfigurationSection {
     private JsonObject values;
     private Json5Comments comments = new Json5Comments();
     private long revision;
+    private boolean gsonCompatible;
 
     public ConfigurationSection(String modId) {
         this(modId, DEFAULT_FILE_NAME);
@@ -84,6 +85,15 @@ public final class ConfigurationSection {
             throw new IllegalStateException("Configuration labels are fixed after registration.");
         }
         display = new Display(title, description);
+        return this;
+    }
+
+    /** For files shared with a second, lenient Gson reader. Preserve compatible documents as written. */
+    public synchronized ConfigurationSection gsonCompatible() {
+        if (file != null) {
+            throw new IllegalStateException("Select the file format before registration.");
+        }
+        gsonCompatible = true;
         return this;
     }
 
@@ -135,6 +145,23 @@ public final class ConfigurationSection {
         return GSON.fromJson(jsonValue(key), type);
     }
 
+    /**
+     * Saves a detached snapshot of one declared field. Java strings are literal values.
+     * Listeners run after a successful write, outside the section lock.
+     */
+    public void setValue(String key, Object value) throws IOException {
+        synchronized (this) {
+            if (file == null) {
+                throw new IllegalStateException("Register the configuration before saving values.");
+            }
+            Field field = requireField(key);
+            JsonElement snapshot = value instanceof JsonElement element ? element.deepCopy() : GSON.toJsonTree(value);
+            field.validate(key, snapshot);
+            saveValue(key, snapshot, null);
+        }
+        notifyListeners();
+    }
+
     /** Runs after a successful set, reset or reload. Registering a section does not call listeners. */
     public void addChangeListener(Consumer<ConfigurationSection> listener) {
         listeners.addIfAbsent(Objects.requireNonNull(listener, "listener"));
@@ -176,8 +203,8 @@ public final class ConfigurationSection {
         Json5Reader reader = migrate ? ConfigurationJson.open(legacy)
                 : create ? new Json5Reader("{}") : ConfigurationJson.open(path);
         JsonObject loaded = validated(reader);
-        if (create) {
-            ConfigurationJson.write(path, reader.comments.render(loaded, display, fieldDisplays), true);
+        if (create || gsonCompatible && !reader.matchesGson(loaded)) {
+            ConfigurationJson.write(path, reader.comments.render(loaded, display, fieldDisplays), create);
             if (migrate && protectedConfig) {
                 ConfigurationJson.archive(legacy);
             }
@@ -191,7 +218,11 @@ public final class ConfigurationSection {
         synchronized (this) {
             // A reload must not import a stale backup or recreate a missing access policy.
             Json5Reader reader = ConfigurationJson.open(file);
-            values = validated(reader);
+            JsonObject loaded = validated(reader);
+            if (gsonCompatible && !reader.matchesGson(loaded)) {
+                ConfigurationJson.write(file, reader.comments.render(loaded, display, fieldDisplays), false);
+            }
+            values = loaded;
             comments = reader.comments;
             revision++;
         }

@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
 import java.io.IOException;
@@ -24,6 +26,15 @@ final class Json5Reader {
 
     Json5Reader(String text) {
         this.text = text;
+    }
+
+    boolean matchesGson(JsonObject expected) {
+        try {
+            // A trailing array comma can silently add null. Successful parsing alone is insufficient.
+            return expected.equals(JsonParser.parseString(text));
+        } catch (JsonParseException ignored) {
+            return false;
+        }
     }
 
     JsonObject readObject() throws IOException {
