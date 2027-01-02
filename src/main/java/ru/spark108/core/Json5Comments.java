@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static ru.spark108.core.ConfigurationJson.GSON;
@@ -29,15 +30,36 @@ final class Json5Comments {
         }
     }
 
-    Json5Comments edited(String field, Json5Comments input) {
-        if (input == null) return this;
-        if (field == null) return input;
-        if (input.groups.isEmpty()) return this;
+    boolean matches(String pointer, String query) {
+        return contains(pointer, query) || contains(pointer + AFTER, query) || contains(pointer + END, query);
+    }
+
+    private boolean contains(String path, String query) {
+        for (String line : groups.getOrDefault(path, Collections.emptyList())) {
+            if (line.toLowerCase(Locale.ROOT).contains(query)) return true;
+        }
+        return false;
+    }
+
+    Json5Comments edited(String prefix, Json5Comments input, boolean replace) {
+        if (input == null || !replace && input.groups.isEmpty()) return this;
         Json5Comments result = new Json5Comments();
         result.groups.putAll(groups);
-        String prefix = segment(field);
+        // Raw branch text contains its own comments. A scalar field or command supplies only the value.
+        if (replace) {
+            String descendant = prefix + "/";
+            result.groups.keySet().removeIf(path -> path.equals(prefix) || path.startsWith(descendant));
+        }
         input.groups.forEach((path, lines) -> result.groups.put(prefix + path, lines));
         return result;
+    }
+
+    String renderBranch(JsonElement value, String path) {
+        StringBuilder out = new StringBuilder();
+        before(out, path, "", null);
+        write(out, value, path, "", Collections.emptyMap());
+        after(out, path, "");
+        return out.toString();
     }
 
     String render(JsonObject values, Display header, Map<String, Display> labels) {

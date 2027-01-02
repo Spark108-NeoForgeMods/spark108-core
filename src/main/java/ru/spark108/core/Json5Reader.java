@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 
 import java.io.IOException;
@@ -26,6 +28,15 @@ final class Json5Reader {
         this.text = text;
     }
 
+    boolean matchesGson(JsonObject expected) {
+        try {
+            // A trailing array comma can silently add null. Successful parsing alone is insufficient.
+            return expected.equals(new JsonParser().parse(text));
+        } catch (JsonParseException ignored) {
+            return false;
+        }
+    }
+
     JsonObject readObject() throws IOException {
         JsonElement result = read();
         if (!result.isJsonObject()) throw error("Ожидался объект JSON5");
@@ -41,7 +52,7 @@ final class Json5Reader {
         return read(1);
     }
 
-    private JsonElement read(int depth) throws IOException {
+    JsonElement read(int depth) throws IOException {
         comments.add("", whitespace(false));
         JsonElement value = value("", depth);
         comments.add(Json5Comments.AFTER, whitespace(false));

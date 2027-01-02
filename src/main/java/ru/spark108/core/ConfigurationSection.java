@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -47,6 +48,7 @@ public final class ConfigurationSection {
     private JsonObject values;
     private Json5Comments comments = new Json5Comments();
     private long revision;
+    private boolean gsonCompatible;
 
     public ConfigurationSection(String modId) {
         this(modId, DEFAULT_FILE_NAME);
@@ -101,6 +103,15 @@ public final class ConfigurationSection {
         return this;
     }
 
+    /** For files shared with a second, lenient Gson reader. Preserve compatible documents as written. */
+    public synchronized ConfigurationSection gsonCompatible() {
+        if (file != null) {
+            throw new IllegalStateException("Select the file format before registration.");
+        }
+        gsonCompatible = true;
+        return this;
+    }
+
     synchronized Display display() {
         return display;
     }
@@ -149,6 +160,23 @@ public final class ConfigurationSection {
         return GSON.fromJson(jsonValue(key), type);
     }
 
+    /**
+     * Saves a detached snapshot of one declared field. Java strings are literal values.
+     * Listeners run after a successful write, outside the section lock.
+     */
+    public void setValue(String key, Object value) throws IOException {
+        synchronized (this) {
+            if (file == null) {
+                throw new IllegalStateException("Register the configuration before saving values.");
+            }
+            Field field = requireField(key);
+            JsonElement snapshot = value instanceof JsonElement ? copy((JsonElement) value) : GSON.toJsonTree(value);
+            field.validate(key, snapshot);
+            saveValue(key, snapshot, comments);
+        }
+        notifyListeners();
+    }
+
     /** Runs after a successful set, reset or reload. Registering a section does not call listeners. */
     public void addChangeListener(Consumer<ConfigurationSection> listener) {
         listeners.addIfAbsent(Objects.requireNonNull(listener, "listener"));
@@ -190,8 +218,8 @@ public final class ConfigurationSection {
         Json5Reader reader = migrate ? ConfigurationJson.open(legacy)
                 : create ? new Json5Reader("{}") : ConfigurationJson.open(path);
         JsonObject loaded = validated(reader);
-        if (create) {
-            ConfigurationJson.write(path, reader.comments.render(loaded, display, fieldDisplays), true);
+        if (create || gsonCompatible && !reader.matchesGson(loaded)) {
+            ConfigurationJson.write(path, renderForWrite(loaded, reader.comments), create);
             if (migrate && protectedConfig) {
                 ConfigurationJson.archive(legacy);
             }
@@ -205,7 +233,11 @@ public final class ConfigurationSection {
         synchronized (this) {
             // A reload must not import a stale backup or recreate a missing access policy.
             Json5Reader reader = ConfigurationJson.open(file);
-            values = validated(reader);
+            JsonObject loaded = validated(reader);
+            if (gsonCompatible && !reader.matchesGson(loaded)) {
+                ConfigurationJson.write(file, renderForWrite(loaded, reader.comments), false);
+            }
+            values = loaded;
             comments = reader.comments;
             revision++;
         }
@@ -220,19 +252,36 @@ public final class ConfigurationSection {
         return comments.render(values, display, fieldDisplays);
     }
 
-    /** A null key edits the document. Never partially apply a multi-field edit. */
-    void edit(long expectedRevision, String key, JsonElement value) throws IOException {
-        edit(expectedRevision, key, value, null);
+    synchronized boolean matches(String query) {
+        if (matches(display, query)) return true;
+        for (Display field : fieldDisplays.values()) {
+            if (matches(field, query)) return true;
+        }
+        return ConfigSearch.matches(values, "", comments, query);
     }
 
-    void edit(long expectedRevision, String key, JsonElement value, Json5Comments input) throws IOException {
+    private static boolean matches(Display label, String query) {
+        return label != null && (label.title().toLowerCase(Locale.ROOT).contains(query)
+                || label.description().toLowerCase(Locale.ROOT).contains(query));
+    }
+
+    /** A null key edits the document. Never partially apply a multi-field edit. */
+    void edit(long expectedRevision, String key, JsonElement value) throws IOException {
+        editAt(expectedRevision, key == null ? Collections.emptyList() : Collections.singletonList(key), value, null, false);
+    }
+
+    void editAt(long expectedRevision, List<String> path, JsonElement value, Json5Comments input,
+                boolean replaceComments) throws IOException {
         synchronized (this) {
             if (revision != expectedRevision) {
                 throw new IllegalArgumentException("Настройки изменились. Откройте файл заново.");
             }
-            if (key != null) {
-                validateEdit(key, value);
-                saveValue(key, value, input);
+            if (!path.isEmpty()) {
+                String key = path.get(0);
+                requireField(key);
+                JsonElement field = path.size() == 1 ? value : ConfigPath.replace(values.get(key), path, 1, value);
+                validateEdit(key, field);
+                saveValue(key, field, comments.edited(ConfigPath.pointer(path), input, replaceComments));
             } else {
                 if (!value.isJsonObject()) {
                     throw new IllegalArgumentException("Нужен объект JSON5.");
@@ -252,7 +301,7 @@ public final class ConfigurationSection {
                 if (values.entrySet().size() != updated.entrySet().size()) {
                     throw new IllegalArgumentException("Добавлять поля нельзя.");
                 }
-                save(updated, comments.edited(null, input));
+                save(updated, input == null ? comments : input);
             }
         }
         notifyListeners();
@@ -278,29 +327,38 @@ public final class ConfigurationSection {
                 throw new IllegalArgumentException("Invalid JSON5 for " + key + ".", failure);
             }
             field.validate(key, value);
-            saveValue(key, value, reader.comments);
+            saveValue(key, value, comments.edited(Json5Comments.segment(key), reader.comments, false));
         }
         notifyListeners();
     }
 
     void reset(String key) throws IOException {
         synchronized (this) {
-            saveValue(key, requireField(key).defaultValue, null);
+            saveValue(key, requireField(key).defaultValue, comments);
         }
         notifyListeners();
     }
 
-    private void saveValue(String key, JsonElement value, Json5Comments input) throws IOException {
+    private void saveValue(String key, JsonElement value, Json5Comments next) throws IOException {
         JsonObject updated = new JsonObject();
         for (Map.Entry<String, JsonElement> entry : values.entrySet()) {
             updated.add(entry.getKey(), entry.getValue());
         }
         updated.add(key, value);
-        save(updated, comments.edited(key, input));
+        save(updated, next);
+    }
+
+    private String renderForWrite(JsonObject updated, Json5Comments next) throws IOException {
+        String document = next.render(updated, display, fieldDisplays);
+        // Even canonical JSON5 may change type in Gson, e.g. NaN and Infinity become strings.
+        if (gsonCompatible && !new Json5Reader(document).matchesGson(updated)) {
+            throw new IOException("Gson cannot read this configuration without changing its values.");
+        }
+        return document;
     }
 
     private void save(JsonObject updated, Json5Comments next) throws IOException {
-        String document = next.render(updated, display, fieldDisplays);
+        String document = renderForWrite(updated, next);
         // Keep only comments belonging to surviving keys and array elements, as on reload.
         Json5Reader written = new Json5Reader(document);
         written.readObject();
@@ -406,7 +464,7 @@ public final class ConfigurationSection {
             if (defaultValue.isJsonNull()) {
                 return;
             }
-            if (!sameJsonType(value)) {
+            if (!ConfigPath.sameType(defaultValue, value)) {
                 throw new IllegalArgumentException("Unexpected JSON type for " + key + ".");
             }
             if (javaType != null) {
@@ -420,15 +478,6 @@ public final class ConfigurationSection {
                     throw new IllegalArgumentException("Invalid " + javaType.getSimpleName() + " value for " + key + ".", invalid);
                 }
             }
-        }
-
-        private boolean sameJsonType(JsonElement value) {
-            if (!defaultValue.isJsonPrimitive() || !value.isJsonPrimitive()) {
-                return defaultValue.getClass() == value.getClass();
-            }
-            JsonPrimitive expected = defaultValue.getAsJsonPrimitive();
-            JsonPrimitive actual = value.getAsJsonPrimitive();
-            return expected.isString() == actual.isString() && expected.isBoolean() == actual.isBoolean();
         }
 
         private void validateNumber(JsonElement value) {

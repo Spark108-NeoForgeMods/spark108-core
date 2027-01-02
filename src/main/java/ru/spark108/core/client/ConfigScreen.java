@@ -10,27 +10,35 @@ import org.lwjgl.input.Mouse;
 import ru.spark108.core.ConfigEditor;
 import ru.spark108.core.ConfigPacket;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 
 public final class ConfigScreen extends GuiScreen {
     private static final int WHITE = 0xffffff;
     private static final int GRAY = 0xbfbfbf;
     private static final int ROW_HEIGHT = 26;
+    private static final String SEARCH_TIP = "Поиск по модам, файлам, ключам, названиям, значениям и комментариям.";
     private final ConfigBrowser browser;
+    private final Rows mods;
     private final Rows files;
     private final Rows fields;
+    private final Deque<Integer> parentOffsets = new ArrayDeque<>();
+    private boolean modMenu;
     private Rows dragging;
     private String tooltip;
     private int right;
     private int leftWidth;
     private GuiTextField search;
     private ConfigTextArea editor;
-    private GuiButton settings, document, choice, save, cancel, done;
+    private GuiButton modButton, settings, document, choice, save, cancel, done;
     private final List<Runnable> actions = new ArrayList<>();
 
     private ConfigScreen(ConfigEditor.Response catalog) {
         browser = new ConfigBrowser(catalog.files, catalog.labels, catalog.protectedFiles);
+        browser.enableSearch(catalog.searchable);
+        mods = new Rows(browser.mods);
         files = new Rows(browser.files);
         fields = new Rows(browser.fields);
     }
@@ -41,9 +49,25 @@ public final class ConfigScreen extends GuiScreen {
             client.displayGuiScreen(new ConfigScreen(response));
         } else if (client.currentScreen instanceof ConfigScreen) {
             ConfigScreen screen = (ConfigScreen) client.currentScreen;
+            if (response.accessDenied) {
+                screen.browser.receive(response);
+                screen.refresh();
+                return;
+            }
+            if (response.query != null) {
+                if (screen.browser.receiveSearch(response)) {
+                    screen.files.offset = 0;
+                    if (screen.browser.isProtected(screen.browser.address)) {
+                        screen.refresh();
+                    }
+                }
+                return;
+            }
             if (screen.browser.pending && (response.address == null || response.address.equals(screen.browser.address))) {
+                boolean opening = !screen.browser.loaded();
                 screen.browser.receive(response);
                 if (response.error == null || response.protectedFiles != null) {
+                    if (opening) screen.revealMatch();
                     screen.refresh();
                 } else {
                     screen.updateButtons();
@@ -66,8 +90,10 @@ public final class ConfigScreen extends GuiScreen {
         int sidebar = Math.min(192, Math.max(108, width / 3));
         right = width - sidebar - 6;
         leftWidth = right - 12;
+        mods.place(right, 26, sidebar, height - 90);
         files.place(right, 26, sidebar, height - 90);
         fields.place(6, 51, leftWidth, height - 95);
+        modButton = button(right, 4, sidebar, modLabel(), () -> setModMenu(!modMenu));
         int half = (leftWidth - 4) / 2;
         settings = button(6, 26, half, "Настройки", this::cancel);
         document = button(10 + half, 26, half, "Файл JSON5", () -> edit(null));
@@ -80,6 +106,7 @@ public final class ConfigScreen extends GuiScreen {
         done = button(right, height - 26, sidebar, "Готово", () -> mc.displayGuiScreen(null));
         String query = search == null ? "" : search.getText();
         search = new GuiTextField(fontRendererObj, right, height - 50, sidebar, 14);
+        search.setMaxStringLength(128);
         search.setText(query);
         editor = new ConfigTextArea(fontRendererObj, 6, 51, leftWidth, height - 95, browser::setDraft);
         if (browser.address == null && !browser.files.isEmpty()) {
@@ -108,15 +135,41 @@ public final class ConfigScreen extends GuiScreen {
         Keyboard.enableRepeatEvents(false);
     }
 
+    private String modLabel() {
+        return fit(browser.mod().title, files.w - 24) + (modMenu ? "  ^" : "  v");
+    }
+
+    private boolean overModButton(int x, int y) {
+        return x >= right && x < right + files.w && y >= 4 && y < 24;
+    }
+
+    private void setModMenu(boolean open) {
+        modMenu = open;
+        if (open) {
+            mods.offset = 0;
+            mods.scroll(browser.mods.indexOf(browser.mod()) - mods.visible() / 2);
+        }
+        modButton.displayString = modLabel();
+    }
+
     private void filter(String query) {
         browser.filter(query);
         files.offset = 0;
+        revealMatch();
+    }
+
+    private void revealMatch() {
+        int index = browser.firstMatch();
+        if (index >= 0 && (index < fields.offset || index >= fields.offset + fields.visible())) {
+            fields.scroll(index - fields.offset - fields.visible() / 2);
+        }
     }
 
     private void select(ConfigBrowser.Row row) {
         if (browser.pending || browser.dirty()) {
             return;
         }
+        parentOffsets.clear();
         fields.offset = 0;
         String request = browser.open(row.id);
         if (request != null) {
@@ -127,12 +180,22 @@ public final class ConfigScreen extends GuiScreen {
 
     private void edit(String key) {
         browser.edit(key);
+        if (!browser.editing()) {
+            parentOffsets.push(fields.offset);
+            fields.offset = 0;
+            revealMatch();
+        }
         refresh();
     }
 
     private void cancel() {
         if (!browser.pending) {
-            browser.cancel();
+            if (browser.editing()) {
+                browser.cancel();
+            } else if (browser.nested()) {
+                browser.up();
+                fields.offset = parentOffsets.isEmpty() ? 0 : parentOffsets.pop();
+            }
             refresh();
         }
     }
@@ -149,10 +212,11 @@ public final class ConfigScreen extends GuiScreen {
     }
 
     private void refresh() {
+        document.displayString = browser.nested() ? "JSON5 ветки" : "Файл JSON5";
+        cancel.displayString = browser.editing() ? "Отмена" : "Назад";
         editor.setValue(browser.draft);
         updateButtons();
-        editor.focused = editor.visible;
-        search.setFocused(false);
+        editor.focused = editor.visible && !search.isFocused();
     }
 
     private void updateButtons() {
@@ -168,7 +232,8 @@ public final class ConfigScreen extends GuiScreen {
             choice.displayString = fit(browser.draft, leftWidth - 8);
         }
         choice.enabled = ready;
-        cancel.visible = save.visible = editing;
+        cancel.visible = editing || browser.nested();
+        save.visible = editing;
         cancel.enabled = ready;
         save.enabled = ready && dirty;
         done.enabled = !dirty && ready;
@@ -184,22 +249,32 @@ public final class ConfigScreen extends GuiScreen {
             editor.draw();
         }
         tooltip = null;
-        String path = browser.address == null ? "Настройки сервера" : path(browser.address);
-        center(path, 6, 10, leftWidth, WHITE);
-        center("Моды и файлы", right, 10, files.w, WHITE);
-        center("Поиск", right, height - 61, files.w, WHITE);
-        files.draw(mouseX, mouseY, browser.address, "Нет файлов");
+        String file = browser.address == null ? "Настройки сервера" : path(browser.address);
+        String heading = browser.nested() ? browser.location() : file;
+        center(heading, 6, 10, leftWidth, WHITE);
+        center(browser.searching() ? "Идёт поиск..." : "Поиск [?]", right, height - 61, files.w, WHITE);
+        if (modMenu) {
+            mods.draw(mouseX, mouseY, browser.mod().id, "");
+        } else {
+            files.draw(mouseX, mouseY, browser.address, browser.searching() ? "" : "Нет файлов");
+        }
+        if (overModButton(mouseX, mouseY)) {
+            tooltip = browser.mod().title + "\nВыбрать мод";
+        } else if (mouseX >= right && mouseX < right + files.w && mouseY >= height - 64 && mouseY < height - 50) {
+            tooltip = SEARCH_TIP;
+        }
         ConfigBrowser.Row current = browser.currentField;
         if (browser.isProtected(browser.address)) {
             center(ConfigEditor.PROTECTED, 6, 32, leftWidth, 0xffcc66);
         } else if (!browser.editing()) {
-            fields.draw(mouseX, mouseY, null, browser.pending ? "" : "Нет настроек");
+            String empty = browser.nested() ? "Пустая ветка" : "Нет настроек";
+            fields.draw(mouseX, mouseY, null, browser.pending ? "" : empty);
         } else if (current != null) {
             center(current.title, 6, 32, leftWidth, WHITE);
         }
         if (mouseX <= leftWidth + 6) {
-            if (mouseY >= 8 && mouseY < 21 && !path.equals(fit(path, leftWidth))) {
-                tooltip = path;
+            if (mouseY >= 8 && mouseY < 21 && (browser.nested() || !file.equals(fit(file, leftWidth)))) {
+                tooltip = browser.nested() ? file + "\n" + heading : file;
             } else if (current != null && mouseY >= 30 && mouseY < 43) {
                 tooltip = current.tooltip();
             }
@@ -210,6 +285,8 @@ public final class ConfigScreen extends GuiScreen {
                 status = "Сохраните или отмените изменения";
             } else if (choice.visible) {
                 status = "Нажмите на значение, чтобы сменить его";
+            } else if (browser.nested() && !browser.editing() && browser.fields.isEmpty()) {
+                status = "Откройте JSON5 ветки";
             } else if (browser.loaded() && !browser.editing() && !browser.fields.isEmpty()) {
                 status = "Выберите параметр для изменения";
             }
@@ -243,18 +320,24 @@ public final class ConfigScreen extends GuiScreen {
     }
 
     private boolean clickRow(int x, int y) {
-        Rows list = files.contains(x, y) ? files : !browser.editing() && fields.contains(x, y) ? fields : null;
+        Rows sidebar = modMenu ? mods : files;
+        Rows list = sidebar.contains(x, y) ? sidebar : !browser.editing() && fields.contains(x, y) ? fields : null;
         if (list == null) {
             return false;
         }
         if (x >= list.x + list.w - 6 && list.maxOffset() > 0) {
             dragging = list;
             list.drag(y);
-        } else if (!browser.pending && !browser.dirty()) {
+        } else if (list == mods || !browser.pending && !browser.dirty()) {
             int index = list.offset + (y - list.y) / ROW_HEIGHT;
             if (index < list.rows.size() && index < list.offset + list.visible()) {
                 ConfigBrowser.Row row = list.rows.get(index);
-                if (list == files) {
+                if (list == mods) {
+                    browser.selectMod(row.id);
+                    files.offset = 0;
+                    setModMenu(false);
+                    revealMatch();
+                } else if (list == files) {
                     select(row);
                 } else {
                     edit(row.id);
@@ -267,17 +350,23 @@ public final class ConfigScreen extends GuiScreen {
     @Override
     public void updateScreen() {
         search.updateCursorCounter();
+        String request = browser.pollSearch();
+        if (request != null) {
+            ConfigPacket.send(request);
+        }
     }
 
     @Override
     protected void keyTyped(char character, int key) {
         if (key == Keyboard.KEY_ESCAPE) {
-            if (browser.editing()) {
+            if (modMenu) {
+                setModMenu(false);
+            } else if (browser.editing() || browser.nested()) {
                 cancel();
             } else {
                 mc.displayGuiScreen(null);
             }
-        } else if (!browser.pending) {
+        } else if (!browser.pending || search.isFocused()) {
             if (key == Keyboard.KEY_S && isCtrlKeyDown() && browser.editing()) {
                 save();
             } else if (search.textboxKeyTyped(character, key)) {
@@ -290,6 +379,9 @@ public final class ConfigScreen extends GuiScreen {
 
     @Override
     protected void mouseClicked(int x, int y, int button) {
+        if (modMenu && !mods.contains(x, y) && !overModButton(x, y)) {
+            setModMenu(false);
+        }
         search.mouseClicked(x, y, button);
         editor.focused = editor.visible && editor.contains(x, y);
         if (button == 0 && editor.focused) {
@@ -309,7 +401,7 @@ public final class ConfigScreen extends GuiScreen {
         int x = Mouse.getEventX() * width / mc.displayWidth;
         int y = height - Mouse.getEventY() * height / mc.displayHeight - 1;
         if (files.contains(x, y)) {
-            files.scroll(step);
+            (modMenu ? mods : files).scroll(step);
         } else if (!browser.editing() && fields.contains(x, y)) {
             fields.scroll(step);
         } else if (editor.visible && editor.contains(x, y)) {
@@ -369,6 +461,10 @@ public final class ConfigScreen extends GuiScreen {
         }
 
         void drag(int my) {
+            if (maxOffset() == 0) {
+                offset = 0;
+                return;
+            }
             int thumb = thumbHeight();
             int target = Math.round((my - y - thumb / 2f) * maxOffset() / (h - thumb));
             scroll(target - offset);
@@ -404,7 +500,8 @@ public final class ConfigScreen extends GuiScreen {
                 } else if (hovered) {
                     drawRect(x, top, end, top + ROW_HEIGHT, 0x35ffffff);
                 }
-                fontRendererObj.drawStringWithShadow(fit(row.title, limit), x + 5, top + 4, WHITE);
+                int color = this == fields && browser.matches(row.id) ? 0xffff55 : WHITE;
+                fontRendererObj.drawStringWithShadow(fit(row.title, limit), x + 5, top + 4, color);
                 fontRendererObj.drawStringWithShadow(fit(detail, limit), x + 5, top + 14, locked ? 0xffcc66 : GRAY);
             }
             if (maxOffset() > 0) {

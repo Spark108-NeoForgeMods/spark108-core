@@ -7,6 +7,7 @@ import net.minecraft.util.ChatAllowedCharacters;
 import org.lwjgl.input.Keyboard;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -15,8 +16,10 @@ final class ConfigTextArea {
     private static final int LINE = 10;
     private final FontRenderer font;
     private final int x, y, width, height, visibleLines;
+    private final int dividerX, textX;
     private final Consumer<String> listener;
     private final List<Integer> starts = new ArrayList<>();
+    private int[] numbers;
     private String text;
     private int cursor, anchor, offset;
     private boolean scrolling;
@@ -28,6 +31,8 @@ final class ConfigTextArea {
         this.y = y;
         this.width = width;
         this.height = height;
+        dividerX = x + EditorLines.gutterWidth(font.getCharWidth('0'));
+        textX = dividerX + 4;
         this.listener = listener;
         visibleLines = Math.max(1, (height - 8) / LINE);
     }
@@ -41,6 +46,7 @@ final class ConfigTextArea {
     private void wrap() {
         starts.clear();
         starts.add(0);
+        int textWidth = x + width - textX - 12;
         int pixels = 0;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -49,13 +55,14 @@ final class ConfigTextArea {
                 pixels = 0;
             } else {
                 int size = font.getCharWidth(c);
-                if (pixels + size > width - 16) {
+                if (pixels > 0 && pixels + size > textWidth) {
                     starts.add(i);
                     pixels = 0;
                 }
                 pixels += size;
             }
         }
+        numbers = EditorLines.numbers(text, starts);
     }
 
     private int end(int row) {
@@ -67,11 +74,8 @@ final class ConfigTextArea {
     }
 
     private int currentRow() {
-        int row = 0;
-        while (row + 1 < starts.size() && starts.get(row + 1) <= cursor) {
-            row++;
-        }
-        return row;
+        int row = Collections.binarySearch(starts, cursor);
+        return row >= 0 ? row : -row - 2;
     }
 
     private int pixel(int row, int index) {
@@ -156,7 +160,7 @@ final class ConfigTextArea {
     void click(int mx, int my) {
         scrolling = mx >= x + width - 7 && starts.size() > visibleLines;
         if (!scrolling && !GuiScreen.isShiftKeyDown()) {
-            anchor = indexAt(offset + (my - y - 4) / LINE, mx - x - 4);
+            anchor = indexAt(offset + (my - y - 4) / LINE, mx - textX);
         }
         drag(mx, my);
     }
@@ -166,7 +170,7 @@ final class ConfigTextArea {
             int target = (my - y - 1 - thumb() / 2) * (starts.size() - visibleLines) / (height - 2 - thumb());
             scroll(target - offset);
         } else {
-            move(indexAt(offset + (my - y - 4) / LINE, mx - x - 4), true);
+            move(indexAt(offset + (my - y - 4) / LINE, mx - textX), true);
         }
     }
 
@@ -177,19 +181,30 @@ final class ConfigTextArea {
     void draw() {
         Gui.drawRect(x, y, x + width, y + height, focused ? 0xffffffff : 0xff808080);
         Gui.drawRect(x + 1, y + 1, x + width - 1, y + height - 1, 0xff000000);
+        Gui.drawRect(x + 1, y + 1, dividerX, y + height - 1, EditorLines.BACKGROUND);
+        Gui.drawRect(dividerX, y + 1, dividerX + 1, y + height - 1, EditorLines.DIVIDER);
         int row = currentRow();
+        int numberedRow = row;
+        while (numberedRow > offset && numbers[numberedRow] == 0) {
+            numberedRow--;
+        }
         for (int i = offset; i < starts.size() && i < offset + visibleLines; i++) {
             int top = y + 4 + (i - offset) * LINE;
+            if (numbers[i] != 0) {
+                String label = Integer.toString(numbers[i]);
+                font.drawStringWithShadow(label, dividerX - 4 - font.getStringWidth(label), top,
+                        i == numberedRow ? EditorLines.ACTIVE : EditorLines.NUMBER);
+            }
             int start = starts.get(i);
             int end = end(i);
             int first = Math.max(start, Math.min(anchor, cursor));
             int last = Math.min(end, Math.max(anchor, cursor));
             if (first < last) {
-                Gui.drawRect(x + 4 + pixel(i, first), top, x + 4 + pixel(i, last), top + LINE, 0xff284f99);
+                Gui.drawRect(textX + pixel(i, first), top, textX + pixel(i, last), top + LINE, 0xff284f99);
             }
-            font.drawStringWithShadow(text.substring(start, end), x + 4, top, 0xe0e0e0);
+            font.drawStringWithShadow(text.substring(start, end), textX, top, 0xe0e0e0);
             if (focused && i == row && System.currentTimeMillis() / 400 % 2 == 0) {
-                int left = x + 4 + pixel(i, cursor);
+                int left = textX + pixel(i, cursor);
                 Gui.drawRect(left, top - 1, left + 1, top + 9, 0xffffffff);
             }
         }
