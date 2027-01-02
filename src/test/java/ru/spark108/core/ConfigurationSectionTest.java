@@ -39,6 +39,22 @@ class ConfigurationSectionTest {
         assertThrows(IllegalStateException.class, config::gsonCompatible);
     }
 
+    @Test
+    void sharedFileRejectsLossyGsonNumbersWithoutOverwritingIt(@TempDir Path temp) throws IOException {
+        Path file = temp.resolve("shared.json5");
+        ConfigurationSection section = new ConfigurationSection("shared").gsonCompatible().add("offers", new JsonArray());
+        section.register(file);
+        String original = Files.readString(file);
+        assertThrows(IOException.class, () -> section.set("offers", "[NaN, Infinity]"));
+        assertEquals(original, Files.readString(file));
+        String invalid = "{offers:[-Infinity]}";
+        Files.writeString(file, invalid);
+        assertThrows(IOException.class, section::reload);
+        assertEquals(invalid, Files.readString(file));
+        assertEquals(0, section.get("offers").getAsJsonArray().size());
+        assertEquals(0L, section.revision());
+    }
+
     private record Entry(UUID id, String name, boolean rewarded) {}
 
     @Test

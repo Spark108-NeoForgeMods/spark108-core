@@ -52,7 +52,7 @@ final class Json5Reader {
         return read(1);
     }
 
-    private JsonElement read(int depth) throws IOException {
+    JsonElement read(int depth) throws IOException {
         comments.add("", whitespace(false));
         JsonElement value = value("", depth);
         comments.add(Json5Comments.AFTER, whitespace(false));

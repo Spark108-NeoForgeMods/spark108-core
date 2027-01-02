@@ -4,33 +4,40 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 import ru.spark108.core.ConfigEditor;
 import ru.spark108.core.ConfigPacket;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 
 public final class ConfigScreen extends Screen {
     private static final int WHITE = 0xffffff;
     private static final int GRAY = 0xbfbfbf;
     private static final int ROW_HEIGHT = 26;
+    private static final String SEARCH_TIP = "Поиск по модам, файлам, ключам, названиям, значениям и комментариям.";
     private final ConfigBrowser browser;
+    private final Rows mods;
     private final Rows files;
     private final Rows fields;
+    private final Deque<Integer> parentOffsets = new ArrayDeque<>();
+    private boolean modMenu;
     private Rows dragging;
     private String tooltip;
     private int right;
     private int leftWidth;
     private EditBox search;
-    private MultiLineEditBox editor;
-    private Button settings, document, choice, save, cancel, done;
+    private ConfigTextArea editor;
+    private Button modButton, settings, document, choice, save, cancel, done;
 
     private ConfigScreen(ConfigEditor.Response catalog) {
         super(Component.literal("Настройки сервера"));
         browser = new ConfigBrowser(catalog.files, catalog.labels, catalog.protectedFiles);
+        browser.enableSearch(catalog.searchable);
+        mods = new Rows(browser.mods);
         files = new Rows(browser.files);
         fields = new Rows(browser.fields);
     }
@@ -40,9 +47,25 @@ public final class ConfigScreen extends Screen {
         if (response.files != null) {
             client.setScreen(new ConfigScreen(response));
         } else if (client.screen instanceof ConfigScreen screen) {
+            if (response.accessDenied) {
+                screen.browser.receive(response);
+                screen.refresh();
+                return;
+            }
+            if (response.query != null) {
+                if (screen.browser.receiveSearch(response)) {
+                    screen.files.offset = 0;
+                    if (screen.browser.isProtected(screen.browser.address)) {
+                        screen.refresh();
+                    }
+                }
+                return;
+            }
             if (screen.browser.pending && (response.address == null || response.address.equals(screen.browser.address))) {
+                boolean opening = !screen.browser.loaded();
                 screen.browser.receive(response);
                 if (response.error == null || response.protectedFiles != null) {
+                    if (opening) screen.revealMatch();
                     screen.refresh();
                 } else {
                     screen.updateButtons();
@@ -63,8 +86,10 @@ public final class ConfigScreen extends Screen {
         int sidebar = Math.min(192, Math.max(108, width / 3));
         right = width - sidebar - 6;
         leftWidth = right - 12;
+        mods.place(right, 26, sidebar, height - 90);
         files.place(right, 26, sidebar, height - 90);
         fields.place(6, 51, leftWidth, height - 95);
+        modButton = button(right, 4, sidebar, modLabel(), () -> setModMenu(!modMenu));
         int half = (leftWidth - 4) / 2;
         settings = button(6, 26, half, "Настройки", this::cancel);
         document = button(10 + half, 26, half, "Файл JSON5", () -> edit(null));
@@ -75,19 +100,12 @@ public final class ConfigScreen extends Screen {
         cancel = button(6, height - 26, half, "Отмена", this::cancel);
         save = button(10 + half, height - 26, half, "Сохранить", this::save);
         done = button(right, height - 26, sidebar, "Готово", () -> super.onClose());
-        search = addRenderableWidget(new EditBox(font, right, height - 50, sidebar, 14, search, Component.literal("Поиск")));
+        String query = search == null ? "" : search.getValue();
+        search = addRenderableWidget(new EditBox(font, right, height - 50, sidebar, 14, Component.literal("Поиск")));
+        search.setMaxLength(128);
+        search.setValue(query);
         search.setResponder(this::filter);
-        editor = addRenderableWidget(new MultiLineEditBox(font, 6, 51, leftWidth - 8, height - 95,
-                Component.empty(), Component.literal("Значение")) {
-            @Override
-            public void setValue(String text) {
-                super.setValue(text);
-                // Start document navigation at its first line, including for keyboard input.
-                super.keyPressed(GLFW.GLFW_KEY_PAGE_UP, 0, 0);
-                setScrollAmount(0);
-            }
-        });
-        editor.setValueListener(browser::setDraft);
+        editor = addRenderableWidget(new ConfigTextArea(font, 6, 51, leftWidth - 8, height - 95, browser::setDraft));
         if (browser.address == null && !browser.files.isEmpty()) {
             select(browser.files.stream().filter(row -> !browser.isProtected(row.id))
                     .findFirst().orElse(browser.files.get(0)));
@@ -101,15 +119,41 @@ public final class ConfigScreen extends Screen {
                 .bounds(x, y, w, 20).build());
     }
 
+    private String modLabel() {
+        return fit(browser.mod().title, files.w - 24) + (modMenu ? "  ^" : "  v");
+    }
+
+    private boolean overModButton(int x, int y) {
+        return x >= right && x < right + files.w && y >= 4 && y < 24;
+    }
+
+    private void setModMenu(boolean open) {
+        modMenu = open;
+        if (open) {
+            mods.offset = 0;
+            mods.scroll(browser.mods.indexOf(browser.mod()) - mods.visible() / 2);
+        }
+        modButton.setMessage(Component.literal(modLabel()));
+    }
+
     private void filter(String query) {
         browser.filter(query);
         files.offset = 0;
+        revealMatch();
+    }
+
+    private void revealMatch() {
+        int index = browser.firstMatch();
+        if (index >= 0 && (index < fields.offset || index >= fields.offset + fields.visible())) {
+            fields.scroll(index - fields.offset - fields.visible() / 2);
+        }
     }
 
     private void select(ConfigBrowser.Row row) {
         if (browser.pending || browser.dirty()) {
             return;
         }
+        parentOffsets.clear();
         fields.offset = 0;
         String request = browser.open(row.id);
         if (request != null) {
@@ -119,13 +163,24 @@ public final class ConfigScreen extends Screen {
     }
 
     private void edit(String key) {
+        setFocused(null);
         browser.edit(key);
+        if (!browser.editing()) {
+            parentOffsets.push(fields.offset);
+            fields.offset = 0;
+            revealMatch();
+        }
         refresh();
     }
 
     private void cancel() {
         if (!browser.pending) {
-            browser.cancel();
+            if (browser.editing()) {
+                browser.cancel();
+            } else if (browser.nested()) {
+                browser.up();
+                fields.offset = parentOffsets.isEmpty() ? 0 : parentOffsets.pop();
+            }
             refresh();
         }
     }
@@ -142,9 +197,13 @@ public final class ConfigScreen extends Screen {
     }
 
     private void refresh() {
+        document.setMessage(Component.literal(browser.nested() ? "JSON5 ветки" : "Файл JSON5"));
+        cancel.setMessage(Component.literal(browser.editing() ? "Отмена" : "Назад"));
         editor.setValue(browser.draft);
         updateButtons();
-        setFocused(editor.visible ? editor : null);
+        if (!search.isFocused()) {
+            setFocused(editor.visible ? editor : null);
+        }
     }
 
     private void updateButtons() {
@@ -160,7 +219,8 @@ public final class ConfigScreen extends Screen {
             choice.setMessage(Component.literal(fit(browser.draft, leftWidth - 8)));
         }
         choice.active = ready;
-        cancel.visible = save.visible = editing;
+        cancel.visible = editing || browser.nested();
+        save.visible = editing;
         cancel.active = ready;
         save.active = ready && dirty;
         done.active = !dirty && ready;
@@ -171,22 +231,32 @@ public final class ConfigScreen extends Screen {
         updateButtons();
         super.render(g, mouseX, mouseY, delta);
         tooltip = null;
-        String path = browser.address == null ? "Настройки сервера" : path(browser.address);
-        center(g, path, 6, 10, leftWidth, WHITE);
-        center(g, "Моды и файлы", right, 10, files.w, WHITE);
-        center(g, "Поиск", right, height - 61, files.w, WHITE);
-        files.draw(g, mouseX, mouseY, browser.address, "Нет файлов");
+        String file = browser.address == null ? "Настройки сервера" : path(browser.address);
+        String heading = browser.nested() ? browser.location() : file;
+        center(g, heading, 6, 10, leftWidth, WHITE);
+        center(g, browser.searching() ? "Идёт поиск..." : "Поиск [?]", right, height - 61, files.w, WHITE);
+        if (modMenu) {
+            mods.draw(g, mouseX, mouseY, browser.mod().id, "");
+        } else {
+            files.draw(g, mouseX, mouseY, browser.address, browser.searching() ? "" : "Нет файлов");
+        }
+        if (overModButton(mouseX, mouseY)) {
+            tooltip = browser.mod().title + "\nВыбрать мод";
+        } else if (mouseX >= right && mouseX < right + files.w && mouseY >= height - 64 && mouseY < height - 50) {
+            tooltip = SEARCH_TIP;
+        }
         ConfigBrowser.Row current = browser.currentField;
         if (browser.isProtected(browser.address)) {
             center(g, ConfigEditor.PROTECTED, 6, 32, leftWidth, 0xffcc66);
         } else if (!browser.editing()) {
-            fields.draw(g, mouseX, mouseY, null, browser.pending ? "" : "Нет настроек");
+            String empty = browser.nested() ? "Пустая ветка" : "Нет настроек";
+            fields.draw(g, mouseX, mouseY, null, browser.pending ? "" : empty);
         } else if (current != null) {
             center(g, current.title, 6, 32, leftWidth, WHITE);
         }
         if (mouseX <= leftWidth + 6) {
-            if (mouseY >= 8 && mouseY < 21 && !path.equals(fit(path, leftWidth))) {
-                tooltip = path;
+            if (mouseY >= 8 && mouseY < 21 && (browser.nested() || !file.equals(fit(file, leftWidth)))) {
+                tooltip = browser.nested() ? file + "\n" + heading : file;
             } else if (current != null && mouseY >= 30 && mouseY < 43) {
                 tooltip = current.tooltip();
             }
@@ -197,6 +267,8 @@ public final class ConfigScreen extends Screen {
                 status = "Сохраните или отмените изменения";
             } else if (choice.visible) {
                 status = "Нажмите на значение, чтобы сменить его";
+            } else if (browser.nested() && !browser.editing() && browser.fields.isEmpty()) {
+                status = "Откройте JSON5 ветки";
             } else if (browser.loaded() && !browser.editing() && !browser.fields.isEmpty()) {
                 status = "Выберите параметр для изменения";
             }
@@ -229,18 +301,24 @@ public final class ConfigScreen extends Screen {
     }
 
     private boolean clickRow(int x, int y) {
-        Rows list = files.contains(x, y) ? files : !browser.editing() && fields.contains(x, y) ? fields : null;
+        Rows sidebar = modMenu ? mods : files;
+        Rows list = sidebar.contains(x, y) ? sidebar : !browser.editing() && fields.contains(x, y) ? fields : null;
         if (list == null) {
             return false;
         }
         if (x >= list.x + list.w - 6 && list.maxOffset() > 0) {
             dragging = list;
             list.drag(y);
-        } else if (!browser.pending && !browser.dirty()) {
+        } else if (list == mods || !browser.pending && !browser.dirty()) {
             int index = list.offset + (y - list.y) / ROW_HEIGHT;
             if (index < list.rows.size() && index < list.offset + list.visible()) {
                 ConfigBrowser.Row row = list.rows.get(index);
-                if (list == files) {
+                if (list == mods) {
+                    browser.selectMod(row.id);
+                    files.offset = 0;
+                    setModMenu(false);
+                    revealMatch();
+                } else if (list == files) {
                     select(row);
                 } else {
                     edit(row.id);
@@ -251,8 +329,19 @@ public final class ConfigScreen extends Screen {
     }
 
     @Override
+    public void tick() {
+        super.tick();
+        String request = browser.pollSearch();
+        if (request != null) {
+            ConfigPacket.send(request);
+        }
+    }
+
+    @Override
     public void onClose() {
-        if (browser.editing()) {
+        if (modMenu) {
+            setModMenu(false);
+        } else if (browser.editing() || browser.nested()) {
             cancel();
         } else {
             super.onClose();
@@ -265,7 +354,7 @@ public final class ConfigScreen extends Screen {
             save();
             return true;
         }
-        if (browser.pending && key != GLFW.GLFW_KEY_ESCAPE) {
+        if (browser.pending && !search.isFocused() && key != GLFW.GLFW_KEY_ESCAPE) {
             return true;
         }
         return super.keyPressed(key, scanCode, modifiers);
@@ -273,11 +362,14 @@ public final class ConfigScreen extends Screen {
 
     @Override
     public boolean charTyped(char character, int modifiers) {
-        return !browser.pending && super.charTyped(character, modifiers);
+        return (!browser.pending || search.isFocused()) && super.charTyped(character, modifiers);
     }
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
+        if (modMenu && !mods.contains((int) x, (int) y) && !overModButton((int) x, (int) y)) {
+            setModMenu(false);
+        }
         if (button == 0 && clickRow((int) x, (int) y)) {
             return true;
         }
@@ -293,7 +385,7 @@ public final class ConfigScreen extends Screen {
     public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
         int step = -(int) Math.signum(vertical);
         if (files.contains((int) x, (int) y)) {
-            files.scroll(step);
+            (modMenu ? mods : files).scroll(step);
         } else if (!browser.editing() && fields.contains((int) x, (int) y)) {
             fields.scroll(step);
         } else {
@@ -354,6 +446,10 @@ public final class ConfigScreen extends Screen {
         }
 
         void drag(int my) {
+            if (maxOffset() == 0) {
+                offset = 0;
+                return;
+            }
             int thumb = thumbHeight();
             int target = Math.round((my - y - thumb / 2f) * maxOffset() / (h - thumb));
             scroll(target - offset);
@@ -389,7 +485,8 @@ public final class ConfigScreen extends Screen {
                 } else if (hovered) {
                     g.fill(x, top, end, top + ROW_HEIGHT, 0x35ffffff);
                 }
-                g.drawString(font, fit(row.title, limit), x + 5, top + 4, WHITE);
+                int color = this == fields && browser.matches(row.id) ? 0xffff55 : WHITE;
+                g.drawString(font, fit(row.title, limit), x + 5, top + 4, color);
                 g.drawString(font, fit(detail, limit), x + 5, top + 14, locked ? 0xffcc66 : GRAY);
             }
             if (maxOffset() > 0) {
